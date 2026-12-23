@@ -2903,7 +2903,7 @@ function terraformTargetOverride(call) {
 async function followSwitch(call, state, env) {
   const [verb, target, value] = positionals(call);
   const key = await kubeKey(call, env);
-  const uncertain = call.custom || changedEnvironment(call, env.home) || call.flow.loaded && call.tool === "kubectl" || (call.tool === "terraform" || call.tool === "tofu") && terraformTargetOverride(call);
+  const uncertain = call.custom || changedEnvironment(call, env.home) || call.flow.loaded !== undefined || (call.tool === "terraform" || call.tool === "tofu") && terraformTargetOverride(call);
   const switched = (name) => uncertain ? UNKNOWN : known(name);
   if (call.tool === "kubectl" && call.sub === "config") {
     if ((verb === "use-context" || verb === "use") && target)

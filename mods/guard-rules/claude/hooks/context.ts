@@ -177,7 +177,7 @@ export async function followSwitch(call: InfraCall, state: ContextState, env: En
   const [verb, target, value] = positionals(call)
   const key = await kubeKey(call, env)
   // A switch through another or reset environment must not relax a later call in the inherited environment.
-  const uncertain = call.custom || changedEnvironment(call, env.home) || (call.flow.loaded && call.tool === 'kubectl') ||
+  const uncertain = call.custom || changedEnvironment(call, env.home) || call.flow.loaded !== undefined ||
     ((call.tool === 'terraform' || call.tool === 'tofu') && terraformTargetOverride(call))
   const switched = (name: string) => uncertain ? UNKNOWN : known(name)
   if (call.tool === 'kubectl' && call.sub === 'config') {

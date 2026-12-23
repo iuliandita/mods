@@ -515,6 +515,9 @@ export const ROWS: Row[] = [
   ...['sudo direnv exec . kubectl --context kind-dev apply -f a', 'env -i direnv exec . kubectl --context kind-dev apply -f a', 'sudo direnv exec . bash -c "kubectl --context kind-dev apply -f a"',
     'export HELM_KUBEAPISERVER=https://x && direnv exec . helm --kube-context kind-dev upgrade x ./c', 'direnv exec . kubectl config use-context kind-dev && kubectl apply -f a',
     'kubectl config use-context kind-dev && direnv exec . kubectl apply -f a'].map((cmd): Row => [cmd, 'D:context']),
+  // The runner may have set TF_DATA_DIR, so its workspace switch says nothing about a later apply.
+  ...['terraform', 'tofu'].flatMap((tf) => [`direnv exec . ${tf} workspace select dev && ${tf} apply`, `op run -- ${tf} workspace new dev && ${tf} apply`])
+    .map((cmd): Row => [cmd, 'D:context', { world: { cwd: '/w/dev', workspace: 'prod' }, options: { modeUnparsed: 'dry' } }]),
   ['doppler run --command "terraform apply"', 'U'],
   ['mise exec terraform apply', 'U'],
   // A dynamic refspec may name the protected branch the command is on; elsewhere it is only unparsed.
