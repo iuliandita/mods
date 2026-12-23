@@ -509,6 +509,25 @@ export const ROWS: Row[] = [
   ...['terraform plan', 'terraform state pull', 'kubectl get pods', 'helm list', 'kubectl --context kind-dev apply -f a', 'helm --kube-context kind-dev upgrade x ./c'].map((cmd): Row => [`direnv exec . ${cmd}`, 'A', PROD]),
   ['direnv exec ./terraform terraform plan', 'A'],
   ['direnv exec ./terraform terraform apply', 'D:context'],
+  // Runners that load variables and run the words after `--` follow the same rule.
+  ...['aws-vault exec dev --', 'op run --env-file=dev.env --', 'doppler run -p x --', 'doppler --project x run --', 'mise exec terraform@1 --'].flatMap((run): Row[] => [
+    [`${run} terraform apply`, 'D:context', { world: { cwd: '/w/dev', workspace: 'dev' } }],
+    [`${run} kubectl --context prod-eu apply -f a`, 'D:context'],
+    [`${run} kubectl --context kind-dev apply -f a`, 'A'],
+    [`${run} terraform plan`, 'A'],
+    [`${run} git push origin main`, 'D:protected-branch'],
+  ]),
+  ['doppler run --command "terraform apply"', 'U'],
+  ['mise exec terraform apply', 'U'],
+  // A dynamic refspec may name the protected branch the command is on; elsewhere it is only unparsed.
+  ...['git push origin "$BRANCH"', 'git push origin "$(git branch --show-current)"', 'git push origin "HEAD:$B"', 'git push -u origin "$B"', 'git send-pack origin "$B"', `git push origin 'feature/$BR'`].flatMap((cmd): Row[] => [
+    [cmd, 'D:protected-branch', { world: { branch: 'main' } }],
+    [cmd, 'U'],
+  ]),
+  ['git push origin "$BRANCH"', 'D:protected-branch', { world: { branch: 'main' }, options: { modeUnparsed: 'dry' } }],
+  ['git push origin "$BRANCH"', 'A', { options: { modeUnparsed: 'dry' } }],
+  ['git switch -c feature/y && git push origin "$BRANCH"', 'A', { world: { branch: 'main' }, options: { modeUnparsed: 'dry' } }],
+  ['git push origin "$SHA:feature/x"', 'A', { world: { branch: 'main' }, options: { modeUnparsed: 'dry' } }],
   // direnv runs its first argument when that is a file.
   ['direnv exec /usr/bin/git push origin main', 'U'],
   ['/usr/bin/git push origin main', 'D:protected-branch'],

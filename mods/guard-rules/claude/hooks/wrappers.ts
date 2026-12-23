@@ -29,6 +29,9 @@ const WRAPPERS: Record<string, { short: string; long?: string[]; skip?: number; 
   exec: { short: 'a' },
 }
 
+// Runners that set variables from a profile, vault or config file and run the words after `--`, with the subcommand that does it.
+const RUNNERS: Record<string, string> = { 'aws-vault': 'exec', op: 'run', doppler: 'run', mise: 'exec' }
+
 const ENV_VALUE_SHORT = 'uCSaPL'
 const ENV_VALUE_LONG = new Set(['--unset', '--chdir', '--split-string', '--argv0', '--path'])
 const ENV_ESCAPES: Record<string, string> = { f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', '#': '#', $: '$', '"': '"', "'": "'", '\\': '\\' }
@@ -184,7 +187,7 @@ function skipOptions(argv: string[], spec: (typeof WRAPPERS)[string], chdir: str
   return { at: k + (spec.skip ?? 0), shell }
 }
 
-// Strips wrappers (env, the WRAPPERS table, rtk, `direnv exec DIR`, keywords) from the front of a command, with the assignments
+// Strips wrappers (env, the WRAPPERS and RUNNERS tables, rtk, `direnv exec DIR`, keywords) from the front of a command, with the assignments
 // after a keyword (`then X=1 cmd`). `negated` means a `!` was stripped; `bare` that only keywords were. `dyn` follows `argv`.
 export function unwrap(s: Simple): { argv: string[]; dyn: boolean[]; assigns: Record<string, string>; negated: boolean; bare: boolean } & Dropped {
   let argv = s.argv
@@ -213,8 +216,11 @@ export function unwrap(s: Simple): { argv: string[]; dyn: boolean[]; assigns: Re
       keep(argv.slice(argv[1] === 'proxy' ? 2 : 1))
     } else if (head === 'direnv' && argv[1] === 'exec' && argv.length > 3 && (!toolWords(basename(argv[2]!)).length || toolWords(basename(argv[3]!)).length)) {
       // direnv runs DIR itself when it is a file, so a DIR named like a tool counts only before a tool.
-      dropped.clear ||= 'envrc'
+      dropped.clear ||= 'loaded'
       keep(argv.slice(3))
+    } else if (Object.hasOwn(RUNNERS, head) && argv.slice(1, argv.indexOf('--')).includes(RUNNERS[head]!) && argv.includes('--')) {
+      dropped.clear ||= 'loaded'
+      keep(argv.slice(argv.indexOf('--') + 1))
     } else if (Object.hasOwn(WRAPPERS, head)) {
       const r = skipOptions(argv, WRAPPERS[head]!, dropped.chdir)
       keep(argv.slice(r.at))

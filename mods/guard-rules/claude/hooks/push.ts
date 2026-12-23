@@ -124,11 +124,15 @@ export async function pushMessages(
   } else if (wildcard !== undefined) {
     out.push(`protected-branch: git ${call.sub} to the wildcard destination "${wildcard}" would update protected branches. ${hint}`)
   } else {
-    const current = t.implicit || t.names.includes('@current') ? await cur() : []
+    const current = t.implicit || call.dynRefspec || t.names.includes('@current') ? await cur() : []
     const targets = t.names.flatMap((n) => (n === '@current' ? current : [n])).concat(t.implicit ? current : [])
     const hit = targets.find((n): n is string => n !== null && isProtected(n))
     if (hit) out.push(`protected-branch: git ${call.sub} to protected branch "${hit}". ${hint}`)
     else if (known?.some((b) => b.unknown)) out.push(unknown)
+    else if (call.dynRefspec) {
+      const on = current.find((n) => n !== null && isProtected(n))
+      if (on) out.push(`protected-branch: git ${call.sub} names its destination through a variable or substitution while on protected branch "${on}", so it may update that branch. Name the destination literally. ${hint}`)
+    }
   }
 
   return out

@@ -270,8 +270,8 @@ async function candidatesAt(call: InfraCall, env: Env, state: ContextState, p: s
   const first = (r: { ok: boolean; out: string }) => (r.ok ? r.out.split('\n')[0]?.trim() ?? '' : '')
   // The probes inherit the hook's environment. A removed/empty target or another home cannot be replayed
   // safely, so no inherited relaxed context or directory may stand in for the command's actual target.
-  // An .envrc cannot change which context an explicit --context names.
-  const changed = changedEnvironment(call.clear === 'envrc' && call.context ? { ...call, clear: false } : call, env.home)
+  // Loaded variables do not change which context an explicit --context names.
+  const changed = changedEnvironment(call.clear === 'loaded' && call.context ? { ...call, clear: false } : call, env.home)
   if (call.tool === 'kubectl' || call.tool === 'helm') {
     const named = call.context || (call.tool === 'helm' ? call.assigns.HELM_KUBECONTEXT : '')
     if (named && hasVariable(named)) return [{ name: CUSTOM, kind: 'target' }]

@@ -22,6 +22,8 @@ export type GitCall = {
   unresolvedDir?: true
   // Follows `args`: set when some word is not literal (a variable, substitution, glob or secret placeholder).
   dynArgs?: boolean[]
+  // A push refspec whose destination is not literal, so it may be any branch.
+  dynRefspec?: true
 }
 
 // secret-box resolves a placeholder before the command runs, so the guard cannot know the value.
@@ -110,6 +112,7 @@ export function parseGit(s: Simple, argv: string[], dyn0: boolean[], dir0: strin
   const dyn = argv.map((a, k) => (dyn0[k] ?? false) || SECRET_PLACEHOLDER.test(a))
   let dir = dir0
   let unresolvedDir = false
+  let dynRefspec = false
   let ok = !GIT_OPAQUE_ENV.some((k) => k in s.assigns) && !s.unset?.includes('GIT_COMMON_DIR')
   const overrides: Record<string, string> = {}
   const config: [string, string][] = []
@@ -168,7 +171,8 @@ export function parseGit(s: Simple, argv: string[], dyn0: boolean[], dir0: strin
       continue
     }
     if (dyn0[j] || refers(j) || (dyn[j] && positional > 0)) mark('a git push remote or refspec built from a variable, substitution, glob or secret placeholder')
-    if (!a.startsWith('-')) positional++
+    if (a.startsWith('-')) continue
+    if (positional++ > 0 && (dyn[j] || refers(j)) && !/:[\w./-]+$/.test(a)) dynRefspec = true
   }
   const scrubbed = Boolean(s.clear) || s.unset?.some((k) => IDENTITY_ENV.test(k))
   const dynArgs = dyn.slice(i + 1)
@@ -176,7 +180,7 @@ export function parseGit(s: Simple, argv: string[], dyn0: boolean[], dir0: strin
     call: {
       kind: 'git', sub, args: argv.slice(i + 1), dir, overrides, config, assigns: s.assigns, op: s.op, flow,
       ...(scrubbed ? { scrubbed } : {}), ...(dynArgs.some(Boolean) ? { dynArgs } : {}),
-      ...(unresolvedDir ? { unresolvedDir: true } : {}),
+      ...(unresolvedDir ? { unresolvedDir: true } : {}), ...(dynRefspec ? { dynRefspec: true } : {}),
     },
     ok,
   }

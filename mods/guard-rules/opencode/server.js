@@ -184,13 +184,18 @@ async function pushMessages(call, env, follow, isProtected, hint, unknown, taint
   } else if (wildcard !== undefined) {
     out.push(`protected-branch: git ${call.sub} to the wildcard destination "${wildcard}" would update protected branches. ${hint}`);
   } else {
-    const current = t.implicit || t.names.includes("@current") ? await cur() : [];
+    const current = t.implicit || call.dynRefspec || t.names.includes("@current") ? await cur() : [];
     const targets = t.names.flatMap((n) => n === "@current" ? current : [n]).concat(t.implicit ? current : []);
     const hit = targets.find((n) => n !== null && isProtected(n));
     if (hit)
       out.push(`protected-branch: git ${call.sub} to protected branch "${hit}". ${hint}`);
     else if (known?.some((b) => b.unknown))
       out.push(unknown);
+    else if (call.dynRefspec) {
+      const on = current.find((n) => n !== null && isProtected(n));
+      if (on)
+        out.push(`protected-branch: git ${call.sub} names its destination through a variable or substitution while on protected branch "${on}", so it may update that branch. Name the destination literally. ${hint}`);
+    }
   }
   return out;
 }
@@ -447,6 +452,7 @@ function parseGit(s, argv, dyn0, dir0, home, flow, mark) {
   const dyn = argv.map((a, k) => (dyn0[k] ?? false) || SECRET_PLACEHOLDER.test(a));
   let dir = dir0;
   let unresolvedDir = false;
+  let dynRefspec = false;
   let ok = !GIT_OPAQUE_ENV.some((k) => (k in s.assigns)) && !s.unset?.includes("GIT_COMMON_DIR");
   const overrides = {};
   const config = [];
@@ -507,8 +513,10 @@ function parseGit(s, argv, dyn0, dir0, home, flow, mark) {
     }
     if (dyn0[j] || refers(j) || dyn[j] && positional > 0)
       mark("a git push remote or refspec built from a variable, substitution, glob or secret placeholder");
-    if (!a.startsWith("-"))
-      positional++;
+    if (a.startsWith("-"))
+      continue;
+    if (positional++ > 0 && (dyn[j] || refers(j)) && !/:[\w./-]+$/.test(a))
+      dynRefspec = true;
   }
   const scrubbed = Boolean(s.clear) || s.unset?.some((k) => IDENTITY_ENV.test(k));
   const dynArgs = dyn.slice(i + 1);
@@ -525,7 +533,8 @@ function parseGit(s, argv, dyn0, dir0, home, flow, mark) {
       flow,
       ...scrubbed ? { scrubbed } : {},
       ...dynArgs.some(Boolean) ? { dynArgs } : {},
-      ...unresolvedDir ? { unresolvedDir: true } : {}
+      ...unresolvedDir ? { unresolvedDir: true } : {},
+      ...dynRefspec ? { dynRefspec: true } : {}
     },
     ok
   };
@@ -1535,6 +1544,7 @@ var WRAPPERS = {
   command: { short: "" },
   exec: { short: "a" }
 };
+var RUNNERS = { "aws-vault": "exec", op: "run", doppler: "run", mise: "exec" };
 var ENV_VALUE_SHORT = "uCSaPL";
 var ENV_VALUE_LONG = new Set(["--unset", "--chdir", "--split-string", "--argv0", "--path"]);
 var ENV_ESCAPES = { f: "\f", n: `
@@ -1730,8 +1740,11 @@ function unwrap(s) {
     } else if (head === "rtk") {
       keep(argv.slice(argv[1] === "proxy" ? 2 : 1));
     } else if (head === "direnv" && argv[1] === "exec" && argv.length > 3 && (!toolWords(basename(argv[2])).length || toolWords(basename(argv[3])).length)) {
-      dropped.clear ||= "envrc";
+      dropped.clear ||= "loaded";
       keep(argv.slice(3));
+    } else if (Object.hasOwn(RUNNERS, head) && argv.slice(1, argv.indexOf("--")).includes(RUNNERS[head]) && argv.includes("--")) {
+      dropped.clear ||= "loaded";
+      keep(argv.slice(argv.indexOf("--") + 1));
     } else if (Object.hasOwn(WRAPPERS, head)) {
       const r = skipOptions(argv, WRAPPERS[head], dropped.chdir);
       keep(argv.slice(r.at));
@@ -2981,7 +2994,7 @@ async function candidates(call, env, state) {
 async function candidatesAt(call, env, state, p) {
   const first = (r) => r.ok ? r.out.split(`
 `)[0]?.trim() ?? "" : "";
-  const changed = changedEnvironment(call.clear === "envrc" && call.context ? { ...call, clear: false } : call, env.home);
+  const changed = changedEnvironment(call.clear === "loaded" && call.context ? { ...call, clear: false } : call, env.home);
   if (call.tool === "kubectl" || call.tool === "helm") {
     const named = call.context || (call.tool === "helm" ? call.assigns.HELM_KUBECONTEXT : "");
     if (named && hasVariable(named))

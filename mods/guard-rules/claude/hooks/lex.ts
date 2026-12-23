@@ -6,8 +6,8 @@ import { liftAssigns } from './words'
 // `again` marks a loop body queued a second time for the back edge.
 // `dyn[i]` marks a word of `argv` that is not literal: built from a variable or substitution, or an unquoted glob or brace.
 // `input` holds the heredoc and here-string bodies the command reads; `outputs` the files it redirects output to.
-// How a wrapper changed the environment: `true` cleared it (`env -i`), `'envrc'` loaded an .envrc the guard does not read.
-export type Cleared = boolean | 'envrc'
+// How a wrapper changed the environment: `true` cleared it (`env -i`), `'loaded'` set variables the guard does not see.
+export type Cleared = boolean | 'loaded'
 
 export type Simple = {
   argv: string[]

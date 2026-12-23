@@ -60,8 +60,8 @@ only at execution time.
 
 Removed or empty target variables, `env -i`, a changed `HOME`, and `sudo`/`doas` environments count as
 `(custom target)`. The guard cannot replay those environments in its inherited context lookups. The same goes for
-`direnv exec DIR`, since the `.envrc` can set any of them: `direnv exec . terraform apply` is denied as unclassified,
-while an explicit `--context` or `--kube-context` is classified by its name. Reads pass.
+`direnv exec DIR`, `aws-vault exec X --`, `op run --`, `doppler run --` and `mise exec --`, which can set any of them:
+`direnv exec . terraform apply` is denied as unclassified, while an explicit `--context` or `--kube-context` is classified by its name. Reads pass.
 
 `TF_CLOUD_ORGANIZATION`, `TF_CLOUD_HOSTNAME` and `TF_CLOUD_PROJECT` overrides make Terraform mutations
 custom targets. An assigned `TF_CLI_ARGS` or `TF_CLI_ARGS_*` also makes normally read-exempt calls count
