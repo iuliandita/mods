@@ -60,7 +60,7 @@ recorded runtime verification version.
 | Rules | attribution, protected branch, identity, context, selfkill | the same | the same |
 | Options | plugin options | `~/.config/iuliandita-mods/guard-rules.json` | the same file |
 | Classify an environment | `/guard-context` | `node .../guard-rules.mjs context` in your terminal | the same bundle |
-| Dry mode | toast | `systemMessage` (not checked how Codex shows it) | written to the host log |
+| Warnings (`dry`, and unparsed commands by default) | toast, plus a line under the command in the theme's warning color | `systemMessage`, plain text | written to the host log, plain text |
 | `modeUnparsed=ask` | classic `PreToolUse` permission request for enforced parser findings only | falls back to `on`, warns once per account's data directory | falls back to `on`, warns once per plugin session |
 | If the guard itself fails | denies | denies; the hook command turns any failure into exit 2 | denies |
 | Not checked | | text typed into a running terminal session (`write_stdin`); file tools other than `apply_patch`, `Edit`, `Write` | |
@@ -81,6 +81,11 @@ warning frequency are covered by adapter tests, not new real-host checks.
 
 Why the differences:
 
+- **Only Claude Code shows warnings in color.** Its toast takes text only, so the colored line is a
+  `ui.render` hook on the Bash row, covered by tests with a mocked engine only. The Codex 0.180.0 source renders
+  ANSI styles in a `systemMessage` in its own terminal UI, but the hook input does not say which client shows
+  the message, and another client could print the codes as text. An OpenCode 2.6.7 server plugin has no toast
+  or other notice in its types; toasts belong to terminal UI plugins.
 - **Options come from a user-level file on Codex and OpenCode.** Codex documents no plugin
   options. OpenCode has them, but a repository's own `opencode.json` can set them too, so the
   guard would let a repository loosen it. The path is fixed under the account's home, not read

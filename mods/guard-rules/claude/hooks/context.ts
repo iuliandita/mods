@@ -177,7 +177,7 @@ export async function followSwitch(call: InfraCall, state: ContextState, env: En
   const [verb, target, value] = positionals(call)
   const key = await kubeKey(call, env)
   // A switch through another or reset environment must not relax a later call in the inherited environment.
-  const uncertain = call.custom || changedEnvironment(call, env.home) ||
+  const uncertain = call.custom || changedEnvironment(call, env.home) || call.flow.loaded !== undefined ||
     ((call.tool === 'terraform' || call.tool === 'tofu') && terraformTargetOverride(call))
   const switched = (name: string) => uncertain ? UNKNOWN : known(name)
   if (call.tool === 'kubectl' && call.sub === 'config') {
@@ -288,7 +288,8 @@ async function candidatesAt(call: InfraCall, env: Env, state: ContextState, p: s
             ? { name: file, kind: 'kubeconfig' }
             : undefined
     // A server or cluster override, or a kubeconfig the guard cannot read, points somewhere no name describes, so only the target can relax it.
-    if (changed || call.custom || current === null || (call.tool === 'helm' && HELM_TARGET_ENV.some((k) => call.assigns[k]))) return base ? [{ name: CUSTOM, kind: 'target' }, { ...base, weak: true }] : [{ name: CUSTOM, kind: 'target' }]
+    // So does a runner that may have set KUBECONFIG, unless --context names the target.
+    if (changed || (call.flow.loaded && !call.context) || call.custom || current === null || (call.tool === 'helm' && HELM_TARGET_ENV.some((k) => call.assigns[k]))) return base ? [{ name: CUSTOM, kind: 'target' }, { ...base, weak: true }] : [{ name: CUSTOM, kind: 'target' }]
     if (base) return [base]
     const r = await env.run(call.dir, ['kubectl', 'config', 'current-context'])
     return r.failed ? null : [{ name: first(r) || '(none)', kind: 'context' }]

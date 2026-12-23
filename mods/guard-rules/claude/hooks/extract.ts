@@ -13,7 +13,7 @@ export type Local = { why: string; tools: string[] }
 export type Parsed = { calls: Call[]; ok: boolean; opaque: string[]; local: Local[]; remote: Call[] }
 
 // A command the guard does not look through that names one of these later runs it in a way the guard cannot follow
-// (xargs, flock, `find -exec`, `direnv exec`, `su -c '...'`), unless the head only prints or searches text.
+// (xargs, flock, `find -exec`, `su -c '...'`), unless the head only prints or searches text.
 const OPAQUE_TOOLS = new Set(['git', 'gh', 'glab', 'tea', 'fj', 'kubectl', 'helm', 'terraform', 'tofu', ...SHELLS])
 // `cat` only copies its input, so a commit message heredoc (`"$(cat <<'EOF' ...)"`) that names a tool stays data.
 const TEXT_HEADS = new Set(['echo', 'printf', 'man', 'which', 'type', 'grep', 'rg', 'cat'])
@@ -220,7 +220,7 @@ function emitToolCalls(w: Walk, s: Step): void {
       combos = combos.slice(0, MAX_FANOUT)
     }
   }
-  const flow: Flow = { chain: w.chain, certain: s.sure && combos.length === 1, loop: s.loop }
+  const flow: Flow = { chain: w.chain, certain: s.sure && combos.length === 1, loop: s.loop, loaded: u.loaded }
   const slot = (why: string) => mark(w, why)
   for (const { here, env, unknown, gone } of combos) {
     const simple: Simple = { argv, assigns: { ...env, ...u.assigns }, op: s.cmd.op, unset: [...u.unset, ...gone], clear: u.clear }
@@ -291,7 +291,7 @@ function inlineScript(w: Walk, s: Step): void {
   for (const why of inner.opaque) mark(w, why)
   // The wrapper's own assignments and `env -u`/`-i` apply to the inner script, which runs in the wrapper's place in the chain.
   const outer = u.assigns
-  const drop = { unset: [...u.unset], clear: u.clear || resetsInfraEnv(s), chdir: u.chdir }
+  const drop = { unset: [...u.unset], clear: u.clear || resetsInfraEnv(s), chdir: u.chdir, loaded: u.loaded }
   w.queue.splice(s.idx + 1, 0, ...inner.cmds.map((c) => ({ ...c, op: c.op === '' ? s.cmd.op : c.op, ...(c.argv.length ? { assigns: { ...outer, ...c.assigns }, ...drop } : {}) })))
 }
 

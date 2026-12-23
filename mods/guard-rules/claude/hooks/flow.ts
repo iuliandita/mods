@@ -1,7 +1,8 @@
 // `chain` changes at every connector other than `&&` (and `then`); `certain` means the call runs exactly when
 // the earlier calls of its chain succeeded, so a state change it makes holds for the rest of that chain.
 // `loop` means the call is inside a loop body, where a relative change compounds.
-export type Flow = { chain: number; certain: boolean; loop?: boolean }
+// `loaded` names the runner that set variables the guard does not see.
+export type Flow = { chain: number; certain: boolean; loop?: boolean; loaded?: string }
 
 // REAL: whatever the lookup reports; UNKNOWN: a value the guard cannot tell.
 export const REAL: unique symbol = Symbol('real')

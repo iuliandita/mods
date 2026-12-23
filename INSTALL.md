@@ -23,7 +23,8 @@ to verified hook behavior. Each mod's manifest records actual surface coverage.
 README describes the host setup. [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) shows what works
 where.
 
-For `guard-rules`, `modeUnparsed` defaults to `on`. Set it to `ask` in the Claude plugin options
+For `guard-rules`, `modeUnparsed` defaults to `dry`: a command the guard cannot read runs with a warning.
+Set it to `on` to block those commands, or to `ask` in the Claude plugin options
 to request permission for parser findings; enforced parsed violations still deny. Codex and OpenCode
 treat `ask` as `on` with a warning. See the [mode controls](mods/guard-rules/README.md#quiet-a-rule)
 for headless behavior and verification limits.

@@ -290,6 +290,7 @@ function parseGit(s, argv, dyn0, dir0, home, flow, mark) {
   const dyn = argv.map((a, k) => (dyn0[k] ?? false) || SECRET_PLACEHOLDER.test(a));
   let dir = dir0;
   let unresolvedDir = false;
+  let dynRefspec = false;
   let ok = !GIT_OPAQUE_ENV.some((k) => (k in s.assigns)) && !s.unset?.includes("GIT_COMMON_DIR");
   const overrides = {};
   const config = [];
@@ -350,10 +351,12 @@ function parseGit(s, argv, dyn0, dir0, home, flow, mark) {
     }
     if (dyn0[j] || refers(j) || dyn[j] && positional > 0)
       mark("a git push remote or refspec built from a variable, substitution, glob or secret placeholder");
-    if (!a.startsWith("-"))
-      positional++;
+    if (a.startsWith("-"))
+      continue;
+    if (positional++ > 0 && (dyn[j] || refers(j)) && !/:[\w./-]+$/.test(a))
+      dynRefspec = true;
   }
-  const scrubbed = s.clear || s.unset?.some((k) => IDENTITY_ENV.test(k));
+  const scrubbed = s.clear || flow.loaded !== undefined || s.unset?.some((k) => IDENTITY_ENV.test(k));
   const dynArgs = dyn.slice(i + 1);
   return {
     call: {
@@ -368,7 +371,8 @@ function parseGit(s, argv, dyn0, dir0, home, flow, mark) {
       flow,
       ...scrubbed ? { scrubbed } : {},
       ...dynArgs.some(Boolean) ? { dynArgs } : {},
-      ...unresolvedDir ? { unresolvedDir: true } : {}
+      ...unresolvedDir ? { unresolvedDir: true } : {},
+      ...dynRefspec ? { dynRefspec: true } : {}
     },
     ok
   };
@@ -1378,6 +1382,7 @@ var WRAPPERS = {
   command: { short: "" },
   exec: { short: "a" }
 };
+var RUNNERS = { "aws-vault": "exec", op: "run", doppler: "run", mise: "exec" };
 var ENV_VALUE_SHORT = "uCSaPL";
 var ENV_VALUE_LONG = new Set(["--unset", "--chdir", "--split-string", "--argv0", "--path"]);
 var ENV_ESCAPES = { f: "\f", n: `
@@ -1550,7 +1555,7 @@ function unwrap(s) {
   let argv = s.argv;
   let dyn = s.dyn ?? argv.map(() => false);
   const assigns = { ...s.assigns };
-  const dropped = { unset: new Set(s.unset), clear: s.clear ?? false, chdir: [...s.chdir ?? []], opaque: [] };
+  const dropped = { unset: new Set(s.unset), clear: s.clear ?? false, chdir: [...s.chdir ?? []], opaque: [], loaded: s.loaded };
   const keep = (rest) => {
     dyn = dyn.slice(argv.length - rest.length);
     argv = rest;
@@ -1572,6 +1577,12 @@ function unwrap(s) {
       ({ argv, dyn } = unwrapEnv(argv, dyn, assigns, dropped));
     } else if (head === "rtk") {
       keep(argv.slice(argv[1] === "proxy" ? 2 : 1));
+    } else if (head === "direnv" && argv[1] === "exec" && argv.length > 3 && /^\.\.?$|\/$/.test(argv[2])) {
+      dropped.loaded = head;
+      keep(argv.slice(3));
+    } else if (Object.hasOwn(RUNNERS, head) && argv.slice(1, argv.indexOf("--")).includes(RUNNERS[head]) && argv.includes("--")) {
+      dropped.loaded = head;
+      keep(argv.slice(argv.indexOf("--") + 1));
     } else if (Object.hasOwn(WRAPPERS, head)) {
       const r = skipOptions(argv, WRAPPERS[head], dropped.chdir);
       keep(argv.slice(r.at));
@@ -1773,7 +1784,7 @@ function emitToolCalls(w, s) {
       combos = combos.slice(0, MAX_FANOUT);
     }
   }
-  const flow = { chain: w.chain, certain: s.sure && combos.length === 1, loop: s.loop };
+  const flow = { chain: w.chain, certain: s.sure && combos.length === 1, loop: s.loop, loaded: u.loaded };
   const slot = (why) => mark(w, why);
   for (const { here, env, unknown, gone } of combos) {
     const simple = { argv, assigns: { ...env, ...u.assigns }, op: s.cmd.op, unset: [...u.unset, ...gone], clear: u.clear };
@@ -1850,7 +1861,7 @@ function inlineScript(w, s) {
   for (const why of inner.opaque)
     mark(w, why);
   const outer = u.assigns;
-  const drop = { unset: [...u.unset], clear: u.clear || resetsInfraEnv(s), chdir: u.chdir };
+  const drop = { unset: [...u.unset], clear: u.clear || resetsInfraEnv(s), chdir: u.chdir, loaded: u.loaded };
   w.queue.splice(s.idx + 1, 0, ...inner.cmds.map((c) => ({ ...c, op: c.op === "" ? s.cmd.op : c.op, ...c.argv.length ? { assigns: { ...outer, ...c.assigns }, ...drop } : {} })));
 }
 function markSwitch(w, s) {
@@ -2348,7 +2359,7 @@ function terraformTargetOverride(call) {
 async function followSwitch(call, state, env) {
   const [verb, target, value] = positionals(call);
   const key = await kubeKey(call, env);
-  const uncertain = call.custom || changedEnvironment(call, env.home) || (call.tool === "terraform" || call.tool === "tofu") && terraformTargetOverride(call);
+  const uncertain = call.custom || changedEnvironment(call, env.home) || call.flow.loaded !== undefined || (call.tool === "terraform" || call.tool === "tofu") && terraformTargetOverride(call);
   const switched = (name) => uncertain ? UNKNOWN : known(name);
   if (call.tool === "kubectl" && call.sub === "config") {
     if ((verb === "use-context" || verb === "use") && target)
@@ -2449,7 +2460,7 @@ async function candidatesAt(call, env, state, p) {
     const current = !named && switched === undefined && (call.kubeconfig || call.assigns.KUBECONFIG) ? await fileContext(config, call.dir, env) : undefined;
     const file = lastPart(config[0] ?? "");
     const base = named ? { name: named, kind: "context" } : switched !== undefined ? { name: switched, kind: "context" } : typeof current === "string" ? { name: current || "(none)", kind: "context" } : current === null && file ? { name: file, kind: "kubeconfig" } : undefined;
-    if (changed || call.custom || current === null || call.tool === "helm" && HELM_TARGET_ENV.some((k) => call.assigns[k]))
+    if (changed || call.flow.loaded && !call.context || call.custom || current === null || call.tool === "helm" && HELM_TARGET_ENV.some((k) => call.assigns[k]))
       return base ? [{ name: CUSTOM, kind: "target" }, { ...base, weak: true }] : [{ name: CUSTOM, kind: "target" }];
     if (base)
       return [base];
@@ -2700,13 +2711,18 @@ async function pushMessages(call, env, follow, isProtected, hint, unknown, taint
   } else if (wildcard !== undefined) {
     out.push(`protected-branch: git ${call.sub} to the wildcard destination "${wildcard}" would update protected branches. ${hint}`);
   } else {
-    const current = t.implicit || t.names.includes("@current") ? await cur() : [];
+    const current = t.implicit || call.dynRefspec || t.names.includes("@current") ? await cur() : [];
     const targets = t.names.flatMap((n) => n === "@current" ? current : [n]).concat(t.implicit ? current : []);
     const hit = targets.find((n) => n !== null && isProtected(n));
     if (hit)
       out.push(`protected-branch: git ${call.sub} to protected branch "${hit}". ${hint}`);
     else if (known?.some((b) => b.unknown))
       out.push(unknown);
+    else if (call.dynRefspec) {
+      const on = current.find((n) => n !== null && isProtected(n));
+      if (on)
+        out.push(`protected-branch: git ${call.sub} names its destination through a variable or substitution while on protected branch "${on}", so it may update that branch. Name the destination literally. ${hint}`);
+    }
   }
   return out;
 }
@@ -3373,10 +3389,10 @@ var ATTRIBUTION_HINT = " If this text is not part of a commit or PR message, run
 function parseList(value, fallback) {
   return String(value ?? fallback).split(",").map((v) => v.trim()).filter(Boolean);
 }
-function parseMode(value, name, errors) {
+function parseMode(value, name, errors, fallback = "on") {
   const v = value === undefined || value === null ? "" : String(value).trim().toLowerCase();
   if (v === "")
-    return "on";
+    return fallback;
   if (v === "off" || v === "dry" || v === "on")
     return v;
   errors.push(`${name} must be ${name === "modeUnparsed" ? "off, dry, on or ask" : "off, dry or on"}`);
@@ -3407,7 +3423,7 @@ function parseConfig(options) {
     identity: parseMode(options.modeIdentity, "modeIdentity", errors),
     context: parseMode(options.modeContext, "modeContext", errors),
     selfKill: parseMode(options.modeSelfKill, "modeSelfKill", errors),
-    unparsed: String(options.modeUnparsed ?? "").trim().toLowerCase() === "ask" ? "ask" : parseMode(options.modeUnparsed, "modeUnparsed", errors),
+    unparsed: String(options.modeUnparsed ?? "").trim().toLowerCase() === "ask" ? "ask" : parseMode(options.modeUnparsed, "modeUnparsed", errors, "dry"),
     protectedBranches: branches,
     unprotectedRepos: parseList(options.unprotectedRepos, ""),
     identityRules,
@@ -3483,6 +3499,9 @@ function unparsedViolations(command, parsed, guarded, cfg) {
     for (const t of l.tools)
       if (!tools.has(t))
         tools.set(t, l.why);
+  for (const c of guarded)
+    if (c.flow.loaded && !tools.has(toolOf(c)))
+      tools.set(toolOf(c), `variables loaded by ${c.flow.loaded}`);
   const call = guarded.find((c) => c.kind === "git" && c.opaque !== undefined);
   if (call && !tools.has("git"))
     tools.set("git", call.opaque);
@@ -3495,11 +3514,12 @@ function unparsedViolations(command, parsed, guarded, cfg) {
     out.push({
       rule: "unparsed",
       mode: cap(strictest(cfg.identityRules.length ? [cfg.attribution, cfg.protectedBranch, cfg.identity] : [cfg.attribution, cfg.protectedBranch])),
-      message: `unparsed: this command uses ${gitWhy}, which the guard cannot follow, and it names git or a forge CLI. ${hint}`
+      message: `unparsed: this command uses ${gitWhy}, which the guard cannot follow, and it names git or a forge CLI. ${hint}`,
+      why: gitWhy
     });
   }
   if (infraWhy !== undefined) {
-    out.push({ rule: "unparsed", mode: cap(cfg.context), message: `unparsed: this command uses ${infraWhy}, which the guard cannot follow, and it names kubectl, helm or terraform. ${hint}` });
+    out.push({ rule: "unparsed", mode: cap(cfg.context), message: `unparsed: this command uses ${infraWhy}, which the guard cannot follow, and it names kubectl, helm or terraform. ${hint}`, why: infraWhy });
   }
   return out;
 }
@@ -3604,6 +3624,14 @@ function formatDeny(violations) {
   return violations.map((v) => `guard-rules: ${v.message}`).join(`
 `);
 }
+function formatDry(violations) {
+  const unread = [...new Set(violations.flatMap((v) => v.why ?? []))];
+  const rest = violations.filter((v) => v.why === undefined).map((v) => v.message);
+  return [
+    ...unread.length ? [`guard-rules: let through unchecked, could not read: ${unread.join("; ")}`] : [],
+    ...rest.length ? [`guard-rules (dry run): ${rest.join(" | ")}`] : []
+  ].join(" | ").replace(/[\x00-\x1f\x7f-\x9f]+/g, " ");
+}
 
 // mods/guard-rules/host/env.ts
 import { mkdirSync, readFileSync as readFileSync2, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
@@ -3703,7 +3731,7 @@ function warnAskOnce(warn, store) {
 }
 function loadConfig(path) {
   const loaded = loadOptions("guard-rules", path);
-  return loaded.error ? { ...parseConfig({}), error: loaded.error } : parseConfig(loaded.options);
+  return loaded.error ? { ...parseConfig({ modeUnparsed: "on" }), error: loaded.error } : parseConfig(loaded.options);
 }
 function loadClasses(path = storePath()) {
   let text;
@@ -3811,7 +3839,7 @@ async function checkCommand(command, cfg, env) {
     if (verdict.enforced.length)
       return { deny: hostText(formatDeny(verdict.enforced)) };
     if (verdict.dry.length)
-      return { notice: hostText(`guard-rules (dry run): ${verdict.dry.map((v) => v.message).join(" | ")}`) };
+      return { notice: hostText(formatDry(verdict.dry)) };
     return {};
   } catch {
     return { deny: FAILED };

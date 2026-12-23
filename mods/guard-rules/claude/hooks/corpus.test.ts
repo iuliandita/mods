@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 
 import { evaluate, parseConfig, type Env } from './rules'
 
-// Verdicts: A allow, U unparsed, D:<rule> denied by that rule. The current branch is feature/x and the current
+// Verdicts, with modeUnparsed=on so every unparsed finding shows: A allow, U unparsed, D:<rule> denied by that rule. The current branch is feature/x and the current
 // kube context kind-dev (relaxed, as kind-* is).
 type Want = 'A' | 'U' | `D:${string}`
 // `branches` maps a directory to its branch; `tagged` means a tag shares the branch's name.
@@ -497,7 +497,40 @@ export const ROWS: Row[] = [
   ['sudo /usr/bin/git push origin main', 'D:protected-branch'],
   ['flock /tmp/lock /usr/bin/git push origin main', 'U'],
   [`su -c '/usr/bin/git push origin main'`, 'U'],
-  ['direnv exec . /usr/bin/git push origin main', 'U'],
+  ['direnv exec . /usr/bin/git push origin main', 'D:protected-branch'],
+  ['direnv exec . git commit -m x', 'D:identity', { options: RULES }],
+  // Runners that load variables: a write the rules let through is still an unparsed finding, a read is not. Only an
+  // explicit context names a kube target; terraform is judged by its directory and workspace as usual.
+  ...['direnv exec .', 'direnv exec ../x/', 'aws-vault exec dev --', 'op run --env-file=dev.env --', 'doppler run -p x --', 'doppler --project x run --', 'mise exec terraform@1 --'].flatMap((run): Row[] => [
+    ...['terraform apply', "bash -c 'terraform apply'", 'kubectl --context kind-dev apply -f a', 'helm --kube-context kind-dev upgrade x ./c', 'git push origin feature/x'].flatMap((cmd): Row[] => [
+      [`${run} ${cmd}`, 'U', { world: { cwd: '/w/dev' } }],
+      [`${run} ${cmd}`, 'A', { world: { cwd: '/w/dev' }, options: { modeUnparsed: 'dry' } }],
+    ]),
+    [`${run} terraform apply`, 'D:context', { world: { cwd: '/w/prod' } }],
+    [`${run} terraform apply`, 'D:context', { world: { cwd: '/w/dev', workspace: 'prod' } }],
+    ...['kubectl apply -f a', 'helm upgrade x ./c', 'kubectl --context prod-eu apply -f a'].map((cmd): Row => [`${run} ${cmd}`, 'D:context']),
+    ...['terraform plan', 'kubectl get pods', 'helm list', 'git status', 'make build && git status', 'aws sts get-caller-identity && git status'].map((cmd): Row => [`${run} ${cmd}`, 'A', PROD]),
+    [`${run} git push origin main`, 'D:protected-branch'],
+  ]),
+  ...['sudo direnv exec . kubectl --context kind-dev apply -f a', 'env -i direnv exec . kubectl --context kind-dev apply -f a', 'sudo direnv exec . bash -c "kubectl --context kind-dev apply -f a"',
+    'export HELM_KUBEAPISERVER=https://x && direnv exec . helm --kube-context kind-dev upgrade x ./c', 'direnv exec . kubectl config use-context kind-dev && kubectl apply -f a',
+    'kubectl config use-context kind-dev && direnv exec . kubectl apply -f a'].map((cmd): Row => [cmd, 'D:context']),
+  // The runner may have set TF_DATA_DIR, so its workspace switch says nothing about a later apply.
+  ...['terraform', 'tofu'].flatMap((tf) => [`direnv exec . ${tf} workspace select dev && ${tf} apply`, `op run -- ${tf} workspace new dev && ${tf} apply`])
+    .map((cmd): Row => [cmd, 'D:context', { world: { cwd: '/w/dev', workspace: 'prod' }, options: { modeUnparsed: 'dry' } }]),
+  ['doppler run --command "terraform apply"', 'U'],
+  ['mise exec terraform apply', 'U'],
+  // A dynamic refspec may name the protected branch the command is on; elsewhere it is only unparsed.
+  ...['git push origin "$BRANCH"', 'git push origin "$(git branch --show-current)"', 'git push origin "HEAD:$B"', 'git push -u origin "$B"', 'git send-pack origin "$B"', `git push origin 'feature/$BR'`].flatMap((cmd): Row[] => [
+    [cmd, 'D:protected-branch', { world: { branch: 'main' } }],
+    [cmd, 'U'],
+  ]),
+  ['git push origin "$BRANCH"', 'D:protected-branch', { world: { branch: 'main' }, options: { modeUnparsed: 'dry' } }],
+  ['git push origin "$BRANCH"', 'A', { options: { modeUnparsed: 'dry' } }],
+  ['git switch -c feature/y && git push origin "$BRANCH"', 'A', { world: { branch: 'main' }, options: { modeUnparsed: 'dry' } }],
+  ['git push origin "$SHA:feature/x"', 'A', { world: { branch: 'main' }, options: { modeUnparsed: 'dry' } }],
+  // direnv runs its first argument when that is a file.
+  ...['/usr/bin/git push origin main', '/usr/bin/xargs git push origin', 'xargs git push origin', './run.sh git push origin', '"$D" git push origin'].map((cmd): Row => [`direnv exec ${cmd}`, 'U']),
   ['/usr/bin/git push origin main', 'D:protected-branch'],
   ['./terraform apply', 'D:context', { world: { workspace: 'prod' } }],
   [`secret-box exec -- 'git status'`, 'A'],
@@ -764,7 +797,7 @@ export const KNOWN_GAPS = new Set<string>([
 
 export async function verdict([cmd, want, extra = {}]: Row): Promise<{ ok: boolean; got: string[] }> {
   const env = fakeEnv(extra.world)
-  const v = await evaluate(cmd, parseConfig(extra.options ?? {}), env)
+  const v = await evaluate(cmd, parseConfig({ modeUnparsed: 'on', ...extra.options }), env)
   const got: string[] = v.enforced.map((x) => x.rule)
   const hit = want === 'A' ? got.length === 0 : want === 'U' ? got.includes('unparsed') : got.includes(want.slice(2))
   return { ok: hit && (extra.probe?.(env.probes) ?? true), got }
@@ -787,6 +820,22 @@ test('corpus: every row gets its verdict, and every known gap still mismatches',
   expect(wrong).toEqual([])
   expect(closed).toEqual([])
   expect([...KNOWN_GAPS].filter((k) => !ROWS.some((r) => keyOf(r) === k))).toEqual([])
+})
+
+test('defaults: an unparsed command only warns, and the parsed rules still deny inside syntax the guard cannot follow', async () => {
+  for (const cmd of ['f() { :; }; git status', 'eval "$X git push"', '. ./x.sh && git status', 'ssh h git push origin main', 'xargs kubectl apply']) {
+    const v = await evaluate(cmd, parseConfig({}), fakeEnv())
+    expect([v.enforced, v.dry.map((x) => x.rule)], cmd).toEqual([[], ['unparsed']])
+  }
+  for (const [cmd, rule] of [
+    ['f() { git commit -m x; }; f', 'protected-branch'],
+    ['case $x in a) git commit -m x ;; esac', 'protected-branch'],
+    ['git -C "$d" commit -m x', 'lookup'],
+    ['kubectl --context prod-eu "$@"', 'context'],
+  ] as const) {
+    const v = await evaluate(cmd, parseConfig({}), fakeEnv({ branch: 'main' }))
+    expect(v.enforced.map((x) => x.rule), cmd).toContain(rule)
+  }
 })
 
 // Every way of spelling `git push origin main` (on feature/x), bare and wrapped, is denied or unparsed.
@@ -826,7 +875,7 @@ test('property: every form of git push origin main, bare or wrapped, is denied o
   for (const [line, tail] of PUSH_FORMS) {
     for (const wrap of WRAPS) {
       const cmd = wrap(line, tail)
-      const v = await evaluate(cmd, parseConfig({}), fakeEnv())
+      const v = await evaluate(cmd, parseConfig({ modeUnparsed: 'on' }), fakeEnv())
       if (!v.enforced.some((x) => x.rule === 'protected-branch' || x.rule === 'unparsed')) missed.push(cmd)
     }
   }

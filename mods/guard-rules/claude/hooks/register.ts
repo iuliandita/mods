@@ -1,7 +1,7 @@
 import type { EngineInterface as Engine, Register } from 'claude-code'
 
 import { applyGuardCommand, type Classes } from './context'
-import { evaluate, formatDeny, parseConfig, type Config, type Env } from './rules'
+import { evaluate, formatDeny, formatDry, parseConfig, type Config, type Env } from './rules'
 import { SELF_KILL_HINT } from './selfkill'
 import { extractCalls } from './shell'
 
@@ -47,6 +47,8 @@ async function judge($: Engine, command: string, cfg: Config) {
 
 export const register: Register = (on, options) => {
   const cfg = parseConfig(options)
+  // Warnings by tool call, for the row under the command.
+  const warned = new Map<string, string>()
 
   on('session.start', async ($, e, next) => {
     await $.command.register({
@@ -64,13 +66,27 @@ export const register: Register = (on, options) => {
   }).catch(() => ({ text: 'guard-context: the command failed, nothing was changed. Check the debug log.' }))
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const verdict = await judge($, e.command, cfg)
-    if (verdict.dry.length) $.ui.toast(`guard-rules (dry run): ${verdict.dry.map((v) => v.message).join(' | ')}`)
     const denied = verdict.enforced.filter((v) => cfg.unparsed !== 'ask' || v.rule !== 'unparsed')
     if (denied.length) return { deny: formatDeny(denied) }
+    if (verdict.dry.length) {
+      const text = formatDry(verdict.dry)
+      warned.set(e.tool_use_id, text)
+      $.ui.toast(text)
+    }
     return next(e)
   }).catch(($, e, next) =>
     next.called ? next(e) : { deny: 'guard-rules: the guard failed, so the command was blocked (fail closed). Ask the user to check the plugin options and the debug log.' },
   )
+
+  // A toast has no color option, so the same line is drawn under the command in the theme's warning color.
+  on('ui.render', { component: 'ToolUse', props: { tool: 'Bash' } }, async ($, e, next) => {
+    const row = await next(e)
+    const text = warned.get(e.props.tool_use_id)
+    if (text === undefined) return row
+    const { Box, Text } = $.ui.resolve(e)
+    const color = (await $.env.get('NO_COLOR')) ? undefined : 'warning'
+    return Box({ flexDirection: 'column', children: [row, Text({ color, children: [text] })] })
+  }).catch((_$, e, next) => next(e))
 
   if (cfg.unparsed === 'ask') {
     // Classic permission decisions run beneath tool.call and can ask without approving any parsed violation.
