@@ -1,5 +1,5 @@
 import type { Flow } from './flow'
-import type { Cleared, Simple } from './lex'
+import type { Simple } from './lex'
 import { hasVariable, joinPath } from './paths'
 import { IDENTITY_ENV } from './words'
 
@@ -41,7 +41,7 @@ export type InfraCall = {
   dir: string
   assigns: Record<string, string>
   unset?: string[]
-  clear?: Cleared
+  clear?: boolean
   context?: string
   kubeconfig?: string
   custom?: boolean
@@ -174,7 +174,7 @@ export function parseGit(s: Simple, argv: string[], dyn0: boolean[], dir0: strin
     if (a.startsWith('-')) continue
     if (positional++ > 0 && (dyn[j] || refers(j)) && !/:[\w./-]+$/.test(a)) dynRefspec = true
   }
-  const scrubbed = Boolean(s.clear) || s.unset?.some((k) => IDENTITY_ENV.test(k))
+  const scrubbed = s.clear || flow.loaded !== undefined || s.unset?.some((k) => IDENTITY_ENV.test(k))
   const dynArgs = dyn.slice(i + 1)
   return {
     call: {

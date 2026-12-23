@@ -356,7 +356,7 @@ function parseGit(s, argv, dyn0, dir0, home, flow, mark) {
     if (positional++ > 0 && (dyn[j] || refers(j)) && !/:[\w./-]+$/.test(a))
       dynRefspec = true;
   }
-  const scrubbed = Boolean(s.clear) || s.unset?.some((k) => IDENTITY_ENV.test(k));
+  const scrubbed = s.clear || flow.loaded !== undefined || s.unset?.some((k) => IDENTITY_ENV.test(k));
   const dynArgs = dyn.slice(i + 1);
   return {
     call: {
@@ -1555,7 +1555,7 @@ function unwrap(s) {
   let argv = s.argv;
   let dyn = s.dyn ?? argv.map(() => false);
   const assigns = { ...s.assigns };
-  const dropped = { unset: new Set(s.unset), clear: s.clear ?? false, chdir: [...s.chdir ?? []], opaque: [] };
+  const dropped = { unset: new Set(s.unset), clear: s.clear ?? false, chdir: [...s.chdir ?? []], opaque: [], loaded: s.loaded };
   const keep = (rest) => {
     dyn = dyn.slice(argv.length - rest.length);
     argv = rest;
@@ -1577,11 +1577,11 @@ function unwrap(s) {
       ({ argv, dyn } = unwrapEnv(argv, dyn, assigns, dropped));
     } else if (head === "rtk") {
       keep(argv.slice(argv[1] === "proxy" ? 2 : 1));
-    } else if (head === "direnv" && argv[1] === "exec" && argv.length > 3 && (!toolWords(basename(argv[2])).length || toolWords(basename(argv[3])).length)) {
-      dropped.clear ||= "loaded";
+    } else if (head === "direnv" && argv[1] === "exec" && argv.length > 3 && /^\.\.?$|\/$/.test(argv[2])) {
+      dropped.loaded = head;
       keep(argv.slice(3));
     } else if (Object.hasOwn(RUNNERS, head) && argv.slice(1, argv.indexOf("--")).includes(RUNNERS[head]) && argv.includes("--")) {
-      dropped.clear ||= "loaded";
+      dropped.loaded = head;
       keep(argv.slice(argv.indexOf("--") + 1));
     } else if (Object.hasOwn(WRAPPERS, head)) {
       const r = skipOptions(argv, WRAPPERS[head], dropped.chdir);
@@ -1775,7 +1775,7 @@ function emitToolCalls(w, s) {
   for (const n of w.st.names) {
     if (!READ_ENV.test(n) && !IDENTITY_ENV.test(n))
       continue;
-    if (u.clear === true || u.unset.has(n) || Object.hasOwn(u.assigns, n))
+    if (u.clear || u.unset.has(n) || Object.hasOwn(u.assigns, n))
       continue;
     const values = w.st.proc.get(`env:${n}`);
     combos = combos.flatMap((c) => values.map((v) => v === REAL ? c : v === UNKNOWN ? { ...c, unknown: true } : v === UNSET ? { ...c, gone: [...c.gone, n] } : { ...c, env: { ...c.env, [n]: v } }));
@@ -1784,7 +1784,7 @@ function emitToolCalls(w, s) {
       combos = combos.slice(0, MAX_FANOUT);
     }
   }
-  const flow = { chain: w.chain, certain: s.sure && combos.length === 1, loop: s.loop };
+  const flow = { chain: w.chain, certain: s.sure && combos.length === 1, loop: s.loop, loaded: u.loaded };
   const slot = (why) => mark(w, why);
   for (const { here, env, unknown, gone } of combos) {
     const simple = { argv, assigns: { ...env, ...u.assigns }, op: s.cmd.op, unset: [...u.unset, ...gone], clear: u.clear };
@@ -1861,7 +1861,7 @@ function inlineScript(w, s) {
   for (const why of inner.opaque)
     mark(w, why);
   const outer = u.assigns;
-  const drop = { unset: [...u.unset], clear: resetsInfraEnv(s) || u.clear, chdir: u.chdir };
+  const drop = { unset: [...u.unset], clear: u.clear || resetsInfraEnv(s), chdir: u.chdir, loaded: u.loaded };
   w.queue.splice(s.idx + 1, 0, ...inner.cmds.map((c) => ({ ...c, op: c.op === "" ? s.cmd.op : c.op, ...c.argv.length ? { assigns: { ...outer, ...c.assigns }, ...drop } : {} })));
 }
 function markSwitch(w, s) {
@@ -2359,7 +2359,7 @@ function terraformTargetOverride(call) {
 async function followSwitch(call, state, env) {
   const [verb, target, value] = positionals(call);
   const key = await kubeKey(call, env);
-  const uncertain = call.custom || changedEnvironment(call, env.home) || (call.tool === "terraform" || call.tool === "tofu") && terraformTargetOverride(call);
+  const uncertain = call.custom || changedEnvironment(call, env.home) || call.flow.loaded && call.tool === "kubectl" || (call.tool === "terraform" || call.tool === "tofu") && terraformTargetOverride(call);
   const switched = (name) => uncertain ? UNKNOWN : known(name);
   if (call.tool === "kubectl" && call.sub === "config") {
     if ((verb === "use-context" || verb === "use") && target)
@@ -2450,7 +2450,7 @@ async function candidates(call, env, state) {
 async function candidatesAt(call, env, state, p) {
   const first = (r) => r.ok ? r.out.split(`
 `)[0]?.trim() ?? "" : "";
-  const changed = changedEnvironment(call.clear === "loaded" && call.context ? { ...call, clear: false } : call, env.home);
+  const changed = changedEnvironment(call, env.home);
   if (call.tool === "kubectl" || call.tool === "helm") {
     const named = call.context || (call.tool === "helm" ? call.assigns.HELM_KUBECONTEXT : "");
     if (named && hasVariable(named))
@@ -2460,7 +2460,7 @@ async function candidatesAt(call, env, state, p) {
     const current = !named && switched === undefined && (call.kubeconfig || call.assigns.KUBECONFIG) ? await fileContext(config, call.dir, env) : undefined;
     const file = lastPart(config[0] ?? "");
     const base = named ? { name: named, kind: "context" } : switched !== undefined ? { name: switched, kind: "context" } : typeof current === "string" ? { name: current || "(none)", kind: "context" } : current === null && file ? { name: file, kind: "kubeconfig" } : undefined;
-    if (changed || call.custom || current === null || call.tool === "helm" && HELM_TARGET_ENV.some((k) => call.assigns[k]))
+    if (changed || call.flow.loaded && !call.context || call.custom || current === null || call.tool === "helm" && HELM_TARGET_ENV.some((k) => call.assigns[k]))
       return base ? [{ name: CUSTOM, kind: "target" }, { ...base, weak: true }] : [{ name: CUSTOM, kind: "target" }];
     if (base)
       return [base];
@@ -3499,6 +3499,9 @@ function unparsedViolations(command, parsed, guarded, cfg) {
     for (const t of l.tools)
       if (!tools.has(t))
         tools.set(t, l.why);
+  for (const c of guarded)
+    if (c.flow.loaded && !tools.has(toolOf(c)))
+      tools.set(toolOf(c), `variables loaded by ${c.flow.loaded}`);
   const call = guarded.find((c) => c.kind === "git" && c.opaque !== undefined);
   if (call && !tools.has("git"))
     tools.set("git", call.opaque);

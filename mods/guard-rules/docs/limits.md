@@ -28,10 +28,13 @@ case (`GIT`, found on a case-insensitive file system) is unparsed.
   exported earlier in the command; otherwise both the new and the old value are possible.
 - Wrappers: `env` (including `-S`, `-u`, `-i`, `-C`; `-P`/`--path` is unparsed), `command`, `exec`, `sudo`, `doas`, `nice`, `ionice`,
   `time`, `timeout`, `stdbuf`, `chronic`, `setsid`, `nohup`, `builtin`, `rtk` (a command-prefix wrapper), with
-  their value-taking options. `direnv exec DIR` too, unless DIR is named like a tool and the next word is not one
-  (direnv runs DIR itself when it is a file), and the words after `--` of `aws-vault exec`, `op run`, `doppler run` and
-  `mise exec`. The variables they load are not read: under an identity rule a commit is denied,
-  a cluster or workspace change needs an explicit `--context` or `--kube-context`, and a `GIT_DIR` they set is not seen.
+  their value-taking options.
+- Runners that load variables: `direnv exec DIR` when DIR is `.`, `..` or ends in `/` (direnv runs DIR itself when it
+  is a file, so any other word stays unparsed), and the words after `--` of `aws-vault exec`, `op run`, `doppler run`
+  and `mise exec`. The variables are not read, so a write behind them that no rule denies is unparsed, a `kubectl` or
+  `helm` change without an explicit context is denied, and so is a commit under an identity rule. Three blind spots:
+  `HELM_KUBEAPISERVER` can redirect a named context, `GIT_DIR` can change the repository, and `TF_CLI_ARGS_*` can
+  change what a read does.
 - Inline scripts with a literal script: `bash -c`/`sh -c` (and zsh, dash, ksh), `eval`, `secret-box exec [--scrub] --`.
 - `$(...)`, backticks and process substitutions `<(...)`/`>(...)` are parsed as their own calls (nesting up to 4),
   and so are the substitutions in the body of an unquoted heredoc. A quoted heredoc runs no substitutions;

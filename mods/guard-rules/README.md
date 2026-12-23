@@ -59,9 +59,11 @@ Kubernetes and Terraform mutations unclassified; reads still pass. Run setup sep
 only at execution time.
 
 Removed or empty target variables, `env -i`, a changed `HOME`, and `sudo`/`doas` environments count as
-`(custom target)`. The guard cannot replay those environments in its inherited context lookups. The same goes for
-`direnv exec DIR`, `aws-vault exec X --`, `op run --`, `doppler run --` and `mise exec --`, which can set any of them:
-`direnv exec . terraform apply` is denied as unclassified, while an explicit `--context` or `--kube-context` is classified by its name. Reads pass.
+`(custom target)`. The guard cannot replay those environments in its inherited context lookups.
+`direnv exec DIR`, `aws-vault exec X --`, `op run --`, `doppler run --` and `mise exec --` load variables the guard
+does not read. Behind them a `kubectl` or `helm` change needs an explicit `--context` or `--kube-context`, and
+`terraform` is judged by its directory and workspace as usual. A write that passes counts as unparsed, so it warns
+by default (`could not read: variables loaded by direnv`) and `modeUnparsed=on` blocks it. Reads pass silently.
 
 `TF_CLOUD_ORGANIZATION`, `TF_CLOUD_HOSTNAME` and `TF_CLOUD_PROJECT` overrides make Terraform mutations
 custom targets. An assigned `TF_CLI_ARGS` or `TF_CLI_ARGS_*` also makes normally read-exempt calls count

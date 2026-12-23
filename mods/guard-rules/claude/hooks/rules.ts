@@ -202,6 +202,7 @@ function unparsedViolations(command: string, parsed: Parsed, guarded: Call[], cf
   // A write run over ssh acts on a repository the guard cannot look up; a read does not.
   for (const call of parsed.remote) if (isGuarded(call, cfg) && !tools.has(toolOf(call))) tools.set(toolOf(call), 'ssh running a write on a host the guard cannot check')
   for (const l of parsed.local) for (const t of l.tools) if (!tools.has(t)) tools.set(t, l.why)
+  for (const c of guarded) if (c.flow.loaded && !tools.has(toolOf(c))) tools.set(toolOf(c), `variables loaded by ${c.flow.loaded}`)
   const call = guarded.find((c): c is GitCall => c.kind === 'git' && c.opaque !== undefined)
   if (call && !tools.has('git')) tools.set('git', call.opaque!)
   const named = [...tools.keys()]

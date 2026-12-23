@@ -1,6 +1,6 @@
-import { type Cleared, type Simple } from './lex'
+import { type Simple } from './lex'
 import { basename } from './paths'
-import { ASSIGN, liftAssigns, toolWords } from './words'
+import { ASSIGN, liftAssigns } from './words'
 
 const KEYWORDS = new Set(['{', '}', '!', 'if', 'then', 'do', 'else', 'elif', 'while', 'until', 'builtin', 'nohup'])
 export const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh'])
@@ -93,7 +93,7 @@ function splitEnvString(s: string): { words: string[]; dyn: boolean[]; ok: boole
 }
 
 // `opaque` names why the wrapped command cannot be followed.
-type Dropped = { unset: Set<string>; clear: Cleared; chdir: string[]; opaque: string[] }
+type Dropped = { unset: Set<string>; clear: boolean; chdir: string[]; opaque: string[]; loaded?: string }
 
 // `env` options and assignments; `-u` and `-i` drop assignments, and an `-S STRING` is split into words that
 // are parsed again as env arguments.
@@ -193,7 +193,7 @@ export function unwrap(s: Simple): { argv: string[]; dyn: boolean[]; assigns: Re
   let argv = s.argv
   let dyn = s.dyn ?? argv.map(() => false)
   const assigns = { ...s.assigns }
-  const dropped: Dropped = { unset: new Set(s.unset), clear: s.clear ?? false, chdir: [...(s.chdir ?? [])], opaque: [] }
+  const dropped: Dropped = { unset: new Set(s.unset), clear: s.clear ?? false, chdir: [...(s.chdir ?? [])], opaque: [], loaded: s.loaded }
   const keep = (rest: string[]) => {
     dyn = dyn.slice(argv.length - rest.length)
     argv = rest
@@ -214,12 +214,12 @@ export function unwrap(s: Simple): { argv: string[]; dyn: boolean[]; assigns: Re
       ;({ argv, dyn } = unwrapEnv(argv, dyn, assigns, dropped))
     } else if (head === 'rtk') {
       keep(argv.slice(argv[1] === 'proxy' ? 2 : 1))
-    } else if (head === 'direnv' && argv[1] === 'exec' && argv.length > 3 && (!toolWords(basename(argv[2]!)).length || toolWords(basename(argv[3]!)).length)) {
-      // direnv runs DIR itself when it is a file, so a DIR named like a tool counts only before a tool.
-      dropped.clear ||= 'loaded'
+    } else if (head === 'direnv' && argv[1] === 'exec' && argv.length > 3 && /^\.\.?$|\/$/.test(argv[2]!)) {
+      // direnv runs DIR itself when it is a file, so only a word that has to be a directory is dropped.
+      dropped.loaded = head
       keep(argv.slice(3))
     } else if (Object.hasOwn(RUNNERS, head) && argv.slice(1, argv.indexOf('--')).includes(RUNNERS[head]!) && argv.includes('--')) {
-      dropped.clear ||= 'loaded'
+      dropped.loaded = head
       keep(argv.slice(argv.indexOf('--') + 1))
     } else if (Object.hasOwn(WRAPPERS, head)) {
       const r = skipOptions(argv, WRAPPERS[head]!, dropped.chdir)

@@ -177,7 +177,7 @@ export async function followSwitch(call: InfraCall, state: ContextState, env: En
   const [verb, target, value] = positionals(call)
   const key = await kubeKey(call, env)
   // A switch through another or reset environment must not relax a later call in the inherited environment.
-  const uncertain = call.custom || changedEnvironment(call, env.home) ||
+  const uncertain = call.custom || changedEnvironment(call, env.home) || (call.flow.loaded && call.tool === 'kubectl') ||
     ((call.tool === 'terraform' || call.tool === 'tofu') && terraformTargetOverride(call))
   const switched = (name: string) => uncertain ? UNKNOWN : known(name)
   if (call.tool === 'kubectl' && call.sub === 'config') {
@@ -270,8 +270,7 @@ async function candidatesAt(call: InfraCall, env: Env, state: ContextState, p: s
   const first = (r: { ok: boolean; out: string }) => (r.ok ? r.out.split('\n')[0]?.trim() ?? '' : '')
   // The probes inherit the hook's environment. A removed/empty target or another home cannot be replayed
   // safely, so no inherited relaxed context or directory may stand in for the command's actual target.
-  // Loaded variables do not change which context an explicit --context names.
-  const changed = changedEnvironment(call.clear === 'loaded' && call.context ? { ...call, clear: false } : call, env.home)
+  const changed = changedEnvironment(call, env.home)
   if (call.tool === 'kubectl' || call.tool === 'helm') {
     const named = call.context || (call.tool === 'helm' ? call.assigns.HELM_KUBECONTEXT : '')
     if (named && hasVariable(named)) return [{ name: CUSTOM, kind: 'target' }]
@@ -289,7 +288,8 @@ async function candidatesAt(call: InfraCall, env: Env, state: ContextState, p: s
             ? { name: file, kind: 'kubeconfig' }
             : undefined
     // A server or cluster override, or a kubeconfig the guard cannot read, points somewhere no name describes, so only the target can relax it.
-    if (changed || call.custom || current === null || (call.tool === 'helm' && HELM_TARGET_ENV.some((k) => call.assigns[k]))) return base ? [{ name: CUSTOM, kind: 'target' }, { ...base, weak: true }] : [{ name: CUSTOM, kind: 'target' }]
+    // So does a runner that may have set KUBECONFIG, unless --context names the target.
+    if (changed || (call.flow.loaded && !call.context) || call.custom || current === null || (call.tool === 'helm' && HELM_TARGET_ENV.some((k) => call.assigns[k]))) return base ? [{ name: CUSTOM, kind: 'target' }, { ...base, weak: true }] : [{ name: CUSTOM, kind: 'target' }]
     if (base) return [base]
     const r = await env.run(call.dir, ['kubectl', 'config', 'current-context'])
     return r.failed ? null : [{ name: first(r) || '(none)', kind: 'context' }]

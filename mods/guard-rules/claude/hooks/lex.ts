@@ -6,9 +6,6 @@ import { liftAssigns } from './words'
 // `again` marks a loop body queued a second time for the back edge.
 // `dyn[i]` marks a word of `argv` that is not literal: built from a variable or substitution, or an unquoted glob or brace.
 // `input` holds the heredoc and here-string bodies the command reads; `outputs` the files it redirects output to.
-// How a wrapper changed the environment: `true` cleared it (`env -i`), `'loaded'` set variables the guard does not see.
-export type Cleared = boolean | 'loaded'
-
 export type Simple = {
   argv: string[]
   assigns: Record<string, string>
@@ -17,7 +14,9 @@ export type Simple = {
   input?: string[]
   outputs?: string[]
   unset?: string[]
-  clear?: Cleared
+  clear?: boolean
+  // The runner that set variables the guard does not see (`direnv exec`, `op run --`).
+  loaded?: string
   chdir?: string[]
   again?: boolean
 }

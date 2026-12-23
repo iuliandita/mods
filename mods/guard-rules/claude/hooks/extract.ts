@@ -210,7 +210,7 @@ function emitToolCalls(w: Walk, s: Step): void {
   for (const n of w.st.names) {
     // Only the variables the guard reads can change a verdict, so the others do not multiply the calls.
     if (!READ_ENV.test(n) && !IDENTITY_ENV.test(n)) continue
-    if (u.clear === true || u.unset.has(n) || Object.hasOwn(u.assigns, n)) continue
+    if (u.clear || u.unset.has(n) || Object.hasOwn(u.assigns, n)) continue
     const values = w.st.proc.get(`env:${n}`)
     combos = combos.flatMap((c) =>
       values.map((v) => (v === REAL ? c : v === UNKNOWN ? { ...c, unknown: true } : v === UNSET ? { ...c, gone: [...c.gone, n] } : { ...c, env: { ...c.env, [n]: v } })),
@@ -220,7 +220,7 @@ function emitToolCalls(w: Walk, s: Step): void {
       combos = combos.slice(0, MAX_FANOUT)
     }
   }
-  const flow: Flow = { chain: w.chain, certain: s.sure && combos.length === 1, loop: s.loop }
+  const flow: Flow = { chain: w.chain, certain: s.sure && combos.length === 1, loop: s.loop, loaded: u.loaded }
   const slot = (why: string) => mark(w, why)
   for (const { here, env, unknown, gone } of combos) {
     const simple: Simple = { argv, assigns: { ...env, ...u.assigns }, op: s.cmd.op, unset: [...u.unset, ...gone], clear: u.clear }
@@ -291,7 +291,7 @@ function inlineScript(w: Walk, s: Step): void {
   for (const why of inner.opaque) mark(w, why)
   // The wrapper's own assignments and `env -u`/`-i` apply to the inner script, which runs in the wrapper's place in the chain.
   const outer = u.assigns
-  const drop = { unset: [...u.unset], clear: resetsInfraEnv(s) || u.clear, chdir: u.chdir }
+  const drop = { unset: [...u.unset], clear: u.clear || resetsInfraEnv(s), chdir: u.chdir, loaded: u.loaded }
   w.queue.splice(s.idx + 1, 0, ...inner.cmds.map((c) => ({ ...c, op: c.op === '' ? s.cmd.op : c.op, ...(c.argv.length ? { assigns: { ...outer, ...c.assigns }, ...drop } : {}) })))
 }
 

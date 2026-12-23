@@ -498,25 +498,23 @@ export const ROWS: Row[] = [
   ['flock /tmp/lock /usr/bin/git push origin main', 'U'],
   [`su -c '/usr/bin/git push origin main'`, 'U'],
   ['direnv exec . /usr/bin/git push origin main', 'D:protected-branch'],
-  ['direnv exec . git push origin feature/x', 'A'],
   ['direnv exec . git commit -m x', 'D:identity', { options: RULES }],
-  // The .envrc may point anywhere, so only an explicit context names the target; dev, the directory and the workspace do not.
-  ...['terraform apply', 'tofu destroy', 'env TF_WORKSPACE=dev terraform apply', 'kubectl apply -f a', 'helm upgrade x ./c', "bash -c 'terraform apply'"]
-    .map((cmd): Row => [`direnv exec . ${cmd}`, 'D:context', { world: { cwd: '/w/dev', workspace: 'dev' } }]),
-  ...['direnv exec . kubectl --context prod-eu apply -f a', 'direnv exec "$D" helm --kube-context prod-eu upgrade x ./c', 'sudo direnv exec . kubectl --context kind-dev apply -f a',
-    'env -i direnv exec . kubectl --context kind-dev apply -f a', 'export HELM_KUBEAPISERVER=https://x && direnv exec . helm --kube-context kind-dev upgrade x ./c',
-    'direnv exec . kubectl config use-context kind-dev && kubectl apply -f a', 'sudo direnv exec . bash -c "kubectl --context kind-dev apply -f a"'].map((cmd): Row => [cmd, 'D:context']),
-  ...['terraform plan', 'terraform state pull', 'kubectl get pods', 'helm list', 'kubectl --context kind-dev apply -f a', 'helm --kube-context kind-dev upgrade x ./c'].map((cmd): Row => [`direnv exec . ${cmd}`, 'A', PROD]),
-  ['direnv exec ./terraform terraform plan', 'A'],
-  ['direnv exec ./terraform terraform apply', 'D:context'],
-  // Runners that load variables and run the words after `--` follow the same rule.
-  ...['aws-vault exec dev --', 'op run --env-file=dev.env --', 'doppler run -p x --', 'doppler --project x run --', 'mise exec terraform@1 --'].flatMap((run): Row[] => [
-    [`${run} terraform apply`, 'D:context', { world: { cwd: '/w/dev', workspace: 'dev' } }],
-    [`${run} kubectl --context prod-eu apply -f a`, 'D:context'],
-    [`${run} kubectl --context kind-dev apply -f a`, 'A'],
-    [`${run} terraform plan`, 'A'],
+  // Runners that load variables: a write the rules let through is still an unparsed finding, a read is not. Only an
+  // explicit context names a kube target; terraform is judged by its directory and workspace as usual.
+  ...['direnv exec .', 'direnv exec ../x/', 'aws-vault exec dev --', 'op run --env-file=dev.env --', 'doppler run -p x --', 'doppler --project x run --', 'mise exec terraform@1 --'].flatMap((run): Row[] => [
+    ...['terraform apply', "bash -c 'terraform apply'", 'kubectl --context kind-dev apply -f a', 'helm --kube-context kind-dev upgrade x ./c', 'git push origin feature/x'].flatMap((cmd): Row[] => [
+      [`${run} ${cmd}`, 'U', { world: { cwd: '/w/dev' } }],
+      [`${run} ${cmd}`, 'A', { world: { cwd: '/w/dev' }, options: { modeUnparsed: 'dry' } }],
+    ]),
+    [`${run} terraform apply`, 'D:context', { world: { cwd: '/w/prod' } }],
+    [`${run} terraform apply`, 'D:context', { world: { cwd: '/w/dev', workspace: 'prod' } }],
+    ...['kubectl apply -f a', 'helm upgrade x ./c', 'kubectl --context prod-eu apply -f a'].map((cmd): Row => [`${run} ${cmd}`, 'D:context']),
+    ...['terraform plan', 'kubectl get pods', 'helm list', 'git status', 'make build && git status', 'aws sts get-caller-identity && git status'].map((cmd): Row => [`${run} ${cmd}`, 'A', PROD]),
     [`${run} git push origin main`, 'D:protected-branch'],
   ]),
+  ...['sudo direnv exec . kubectl --context kind-dev apply -f a', 'env -i direnv exec . kubectl --context kind-dev apply -f a', 'sudo direnv exec . bash -c "kubectl --context kind-dev apply -f a"',
+    'export HELM_KUBEAPISERVER=https://x && direnv exec . helm --kube-context kind-dev upgrade x ./c', 'direnv exec . kubectl config use-context kind-dev && kubectl apply -f a',
+    'kubectl config use-context kind-dev && direnv exec . kubectl apply -f a'].map((cmd): Row => [cmd, 'D:context']),
   ['doppler run --command "terraform apply"', 'U'],
   ['mise exec terraform apply', 'U'],
   // A dynamic refspec may name the protected branch the command is on; elsewhere it is only unparsed.
@@ -529,7 +527,7 @@ export const ROWS: Row[] = [
   ['git switch -c feature/y && git push origin "$BRANCH"', 'A', { world: { branch: 'main' }, options: { modeUnparsed: 'dry' } }],
   ['git push origin "$SHA:feature/x"', 'A', { world: { branch: 'main' }, options: { modeUnparsed: 'dry' } }],
   // direnv runs its first argument when that is a file.
-  ['direnv exec /usr/bin/git push origin main', 'U'],
+  ...['/usr/bin/git push origin main', '/usr/bin/xargs git push origin', 'xargs git push origin', './run.sh git push origin', '"$D" git push origin'].map((cmd): Row => [`direnv exec ${cmd}`, 'U']),
   ['/usr/bin/git push origin main', 'D:protected-branch'],
   ['./terraform apply', 'D:context', { world: { workspace: 'prod' } }],
   [`secret-box exec -- 'git status'`, 'A'],
