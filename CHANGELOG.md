@@ -10,17 +10,17 @@ Codex users: the `guard-rules` plugin changed, so trust its hook again in `/hook
 
 ### Changed
 
-- Breaking: `modeUnparsed` defaults to `dry`. A command `guard-rules` cannot follow passes with a one-line warning. Set `modeUnparsed` to `on` to block these commands as before. Commands it can read are still denied when they break a rule, and so is everything when the options file cannot be read (#254).
+- Breaking: `modeUnparsed` defaults to `dry`. A command `guard-rules` cannot follow passes with a one-line warning. Set `modeUnparsed` to `on` to block these commands as before. Commands it can read are still denied when they break a rule. While the options file cannot be read, git and forge writes and unparsed commands are denied (#254).
 - `git push origin "$BRANCH"` is denied while on a protected branch and gets a warning elsewhere (#254).
 
 ### Added
 
 - On Claude Code the warning also shows in color under the command (#254).
-- `guard-rules` reads commands behind `direnv exec`, `aws-vault exec`, `op run`, `doppler run` and `mise exec`. `kubectl` and `helm` changes there need an explicit context, `terraform` and `tofu` are judged by directory and workspace, and other writes that pass carry a warning. Reads pass silently (#254).
+- `guard-rules` reads commands behind `direnv exec` (with `.`, `..` or a directory ending in `/`), `aws-vault exec`, `op run`, `doppler run` and `mise exec`. `kubectl` and `helm` changes there need an explicit context, `terraform` and `tofu` are judged by directory and workspace, and other writes that pass carry a warning. Reads pass silently (#254).
 
 ### Known gaps
 
-- A write hidden in a variable, `eval`, a sourced script or `ssh` now passes with a warning unless `modeUnparsed` is `on`.
+- A guarded tool in a form the guard cannot read, such as `eval` or a remote command over `ssh`, now passes with a warning unless `modeUnparsed` is `on`. A command that names no guarded tool, such as `$K apply` or a script that runs one, can pass without any warning in every mode.
 - Variables loaded by those runners are not read: `HELM_KUBEAPISERVER` can redirect a named context, `GIT_DIR` can change the repository, and `TF_CLI_ARGS_*` can change what a read does. `limits.md` lists the rest.
 - Switching a workspace and applying behind a runner in one command is denied. Run the switch on its own first.
 
