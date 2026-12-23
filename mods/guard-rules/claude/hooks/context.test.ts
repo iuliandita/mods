@@ -20,7 +20,7 @@ function env({ dir = '/h/personal/repo', context = 'dev-1', workspace = 'default
   }
 }
 
-const cfg = () => parseConfig({})
+const cfg = () => parseConfig({ modeUnparsed: 'on' })
 const KUBE = '/h/.kube/config'
 const denied = async (command: string, e: Env) => (await evaluate(command, cfg(), e)).enforced
 

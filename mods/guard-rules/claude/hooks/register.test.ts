@@ -86,6 +86,40 @@ test('dry mode reports through a toast and lets the command run', { options: { m
   expect(toasts[0]).toContain('Co-Authored-By')
 })
 
+test('by default an unparsed command runs with a toast and a warning-colored line under it; a denied one gets neither', async ($, on) => {
+  const env: Record<string, string> = { HOME: '/h' }
+  const ids: string[] = []
+  const toasts: string[] = []
+  on('session.cwd', () => ({ value: '/h/personal/repo' }))
+  on('env.get', (_$, e) => ({ value: env[e.name] }))
+  on('process.run', (_$, e) => done(e.argv.includes('symbolic-ref') ? 'refs/heads/main\n' : e.argv.includes('--show-toplevel') ? '/h/personal/repo\n' : 'abc\n'))
+  on('ui.toast', (_$, e) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
+  on('tool.call', { tool: 'Bash' }, (_$, e) => {
+    ids.push(e.tool_use_id)
+    return { result: { stdout: 'ran', stderr: '', interrupted: false } as never }
+  })
+  on('ui.render', ($, e) => $.ui.resolve(e).Text({ children: ['row'] }) as never)
+  const line = 'guard-rules: let through unchecked, could not read: a function definition'
+  expect((await $.tool.call({ tool: 'Bash', command: 'f() { git commit -m x; }; f' })).deny).toContain('protected branch')
+  expect(toasts).toEqual([])
+  expect((await $.tool.call({ tool: 'Bash', command: 'f() { :; }; git status' })).deny).toBeUndefined()
+  expect(toasts).toEqual([line])
+  const draw = async (id: string, surface: 'terminal' | 'desktop' = 'terminal') => {
+    const props = { tool_use_id: id, tool: 'Bash', input: {}, isRunning: false, isErrored: false, isInterrupted: false }
+    const ui = await $.ui.mount({ plugin: 'guard-rules', surface, component: 'ToolUse', requestId: id, props })
+    const texts = (await ui.findAll({ type: 'Text' })).map((t) => [t.text, t.props.color])
+    await ui.unmount()
+    return texts
+  }
+  for (const surface of ['terminal', 'desktop'] as const) expect(await draw(ids[0]!, surface)).toEqual([['row', undefined], [line, 'warning']])
+  expect(await draw('another-call')).toEqual([['row', undefined]])
+  env.NO_COLOR = '1'
+  expect(await draw(ids[0]!)).toEqual([['row', undefined], [line, undefined]])
+})
+
 test('ask mode returns a classic permission ask only for enforced parser findings', {
   options: { modeUnparsed: 'ask' },
   plugins: [{

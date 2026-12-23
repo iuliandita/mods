@@ -43,6 +43,14 @@ fix the command and retry.
   subset (more than one quantifier, a quantified group, a back-reference, `\d`-style escapes, or over 200
   characters) is not run as a regex and is denied as too complex, so a crafted pattern cannot stall the guard.
 
+A command the guard cannot read runs with a one-line warning by default; see
+[what passes with a warning](#what-passes-with-a-warning).
+
+guard-rules checks git hygiene and which cluster or workspace a change may reach. The opt-in guard in
+[idstack](https://github.com/iuliandita/idstack) does a different job: it asks about destructive verbs on any
+target, and is off by default. They complement each other. idstack lets `kubectl apply`, `kubectl patch` and
+`helm upgrade` through, so keep `modeContext` on here when you use both.
+
 Commands wrapped by the secret-box mod (`secret-box exec [--scrub] -- '...'`) are unwrapped and checked like `bash -c`.
 
 An earlier kubeconfig switch or file write can make a context lookup stale. Supported writers and output flags
@@ -52,6 +60,10 @@ only at execution time.
 
 Removed or empty target variables, `env -i`, a changed `HOME`, and `sudo`/`doas` environments count as
 `(custom target)`. The guard cannot replay those environments in its inherited context lookups.
+`direnv exec DIR`, `aws-vault exec X --`, `op run --`, `doppler run --` and `mise exec --` load variables the guard
+does not read. Behind them a `kubectl` or `helm` change needs an explicit `--context` or `--kube-context`, and
+`terraform` is judged by its directory and workspace as usual. A write that passes counts as unparsed, so it warns
+by default (`could not read: variables loaded by direnv`) and `modeUnparsed=on` blocks it. Reads pass silently.
 
 `TF_CLOUD_ORGANIZATION`, `TF_CLOUD_HOSTNAME` and `TF_CLOUD_PROJECT` overrides make Terraform mutations
 custom targets. An assigned `TF_CLI_ARGS` or `TF_CLI_ARGS_*` also makes normally read-exempt calls count
@@ -70,7 +82,7 @@ Egress: none (no network, no model calls).
 - Desktop and VS Code: untested. Interactive approval of parser exceptions is unverified.
 - Codex CLI 0.162.1 and OpenCode 2.0.29: a protected-branch block and the `unprotectedRepos`
   exemption were run on each; see [Codex and OpenCode](#codex-and-opencode).
-- Mode: `on` by default; rule modes are `off`, `dry` and `on`. `modeUnparsed` also accepts `ask` on Claude Code.
+- Mode: `on` by default, except `modeUnparsed`, which is `dry`; rule modes are `off`, `dry` and `on`. `modeUnparsed` also accepts `ask` on Claude Code.
 - Egress: none. Requirements: `git`.
 
 The Claude Code lines match `mod.json`. See [installation and recovery](../../INSTALL.md) and
@@ -95,12 +107,12 @@ settings, never in a repository.
 | `identityRules` | empty | JSON array, for example `[{"prefix": "~/personal/", "email": "me@example.com"}]` |
 | `protectedContexts` | `*prod*,*production*,*live*,*qa*,*staging*,*stage*,*uat*,*preprod*,*pre-prod*` | Environment names blocked for changing commands; `*` is a wildcard, matching is case-insensitive |
 | `relaxedContexts` | `*dev*,*development*,*test*,*local*,*sandbox*,minikube,kind-*,k3d-*,docker-desktop,rancher-desktop` | Environment names where changing commands are allowed. A `*` next to a literal must meet it at `-`, `_`, `.`, `/`, `:` or `@`, so `*dev*` matches `dev` and `my-dev-x` but not `devops-eu` |
-| `modeAttribution` | `on` | `off`, `dry` (toast only) or `on` |
+| `modeAttribution` | `on` | `off`, `dry` (warning only) or `on` |
 | `modeProtectedBranch` | `on` | same |
 | `modeIdentity` | `on` | same; does nothing until `identityRules` is set |
 | `modeContext` | `on` | same; covers `kubectl`, `helm`, `terraform` and `tofu` |
 | `modeSelfKill` | `on` | same; covers `pkill -f` patterns that match the shell running the command, and killing the pids of such a `pgrep -f` |
-| `modeUnparsed` | `on` | `on` keeps inherited modes, `dry` reports instead of denying unparsed commands, `off` disables only parser findings; `ask` requests permission for enforced parser findings on Claude Code. Codex and OpenCode treat `ask` as `on` |
+| `modeUnparsed` | `dry` | `dry` lets a command the guard cannot read run with a warning, `on` blocks it (with the inherited modes), `off` disables only parser findings; `ask` requests permission for enforced parser findings on Claude Code. Codex and OpenCode treat `ask` as `on` |
 
 Invalid options deny git and GitHub writes until fixed, so a typo cannot silently turn a rule off.
 
@@ -136,7 +148,7 @@ why is in [docs/COMPATIBILITY.md](../../docs/COMPATIBILITY.md).
 - Options are the same names and values as above, in a JSON file with string values:
   `~/.config/iuliandita-mods/guard-rules.json`. The path is fixed under your account's home
   (not `$HOME` or `$XDG_CONFIG_HOME`, which a repository can set through a `.env` file). A file
-  that is not a JSON object is a config error and denies git and forge writes until fixed. A
+  that is not a JSON object is a config error and denies git and forge writes, and unparsed commands, until fixed. A
   repository's own config is never read.
 - `/guard-context` becomes `node <clone>/mods/guard-rules/codex/bin/guard-rules.mjs context list |
   <name> protected|relaxed | forget <name>`, run in your own terminal. Classes are stored in
@@ -158,9 +170,32 @@ why is in [docs/COMPATIBILITY.md](../../docs/COMPATIBILITY.md).
 - OpenCode needs the v2 plugin API; dry-mode findings go to the host log.
 - `modeUnparsed=ask` falls back to `on` (deny), with a warning once per account on Codex or per plugin session on OpenCode. Removing the Codex data directory resets the warning.
 
+## What passes with a warning
+
+With the default `modeUnparsed=dry`, a command that names a guarded tool in a form the guard cannot read runs,
+and you see one line such as `guard-rules: let through unchecked, could not read: a function definition`. The
+model does not see it. A write hidden in one of these passes:
+
+- `eval` with a script built from a variable, and a shell reading its script from stdin;
+- a sourced script (`. ./deploy.sh && git status`);
+- a commit, push or cluster change run over `ssh`, where the guard cannot look up the repository or context;
+- a variable as the command word (`${K:-kubectl} apply`), and a runner the guard does not model
+  (`xargs git push`), whatever environment it reaches.
+
+Set `modeUnparsed` to `on` to block these again. What the guard can read is still denied, also next to
+something it cannot: a commit on `main` inside a function or a `case`, `git -C "$d" commit`, and
+`kubectl --context prod-eu "$@"`.
+
+A command whose text names no guarded tool can pass without any warning, also with `modeUnparsed=on`: `$K apply`
+with `K` set outside the command, or a script or `make` target that runs git or kubectl itself.
+
+Claude Code shows the line as a toast, and under the command in the theme's warning color (no color with
+`NO_COLOR` set; a command folded into a group has only the toast). Codex shows it as a hook message and OpenCode
+writes it to its log, both as plain text.
+
 ## Quiet a rule
 
-All modes default to `on`. `dry` reports a finding without blocking; `off` disables that rule.
+All modes default to `on`, except `modeUnparsed` (`dry`). `dry` reports a finding without blocking; `off` disables that rule.
 Identity does nothing until `identityRules` is set. Change options in your user settings.
 
 | Option or command | Values | Effect |
@@ -173,13 +208,13 @@ Identity does nothing until `identityRules` is set. Change options in your user 
 | `identityRules` | JSON array, or empty | Sets path/email pairs; empty disables identity checks |
 | `modeContext` | `on`, `dry`, `off` | Controls mutations on protected or unknown infra environments |
 | `modeSelfKill` | `on`, `dry`, `off` | Controls `pkill -f` patterns that match the shell running the command, and killing the pids of such a `pgrep -f` |
-| `modeUnparsed` | `on`, `dry`, `off`, `ask` | Caps unparsed findings; `ask` uses Claude Code permission approval and falls back to `on` on other hosts |
+| `modeUnparsed` | `dry`, `on`, `off`, `ask` | Caps unparsed findings; `ask` uses Claude Code permission approval and falls back to `on` on other hosts |
 | `protectedContexts`, `relaxedContexts` | Comma-separated names or globs | Changes environment matching; protected matches win |
 | `/guard-context <name> protected\|relaxed` | One classification | Records a machine-local classification that overrides patterns |
 | `/guard-context forget <name>` | One name | Removes its stored classification |
 
 With `modeUnparsed=on`, unparsed commands inherit the strictest active git-side mode, or `modeContext`
-for infra. `dry` reports findings that would deny; `off` suppresses parser findings. Both can let
+for infra. `dry`, the default, reports findings that would deny; `off` suppresses parser findings. Both can let
 commands run that the guard cannot inspect. Parsed rule checks still apply. A git write after an
 unresolved directory change, including `git -C "$X"`, uses the active git-side modes even with `modeUnparsed=off`.
 `modeUnparsed=ask` keeps inherited modes and turns only enforced parser findings into a classic
@@ -196,6 +231,8 @@ The model cannot approve its own exception. Type the command yourself with the `
 Code, or run it in your own terminal. On Codex and OpenCode, use the context CLI described above.
 
 ## Common false positives
+
+Unparsed findings in this list warn by default and block with `modeUnparsed=on`.
 
 - A dynamic command word next to a guarded tool, such as `$EDITOR notes.md && git status`.
   Use a literal editor name or run the parts separately.

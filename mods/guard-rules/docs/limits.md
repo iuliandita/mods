@@ -29,6 +29,12 @@ case (`GIT`, found on a case-insensitive file system) is unparsed.
 - Wrappers: `env` (including `-S`, `-u`, `-i`, `-C`; `-P`/`--path` is unparsed), `command`, `exec`, `sudo`, `doas`, `nice`, `ionice`,
   `time`, `timeout`, `stdbuf`, `chronic`, `setsid`, `nohup`, `builtin`, `rtk` (a command-prefix wrapper), with
   their value-taking options.
+- Runners that load variables: `direnv exec DIR` when DIR is `.`, `..` or ends in `/` (direnv runs DIR itself when it
+  is a file, so any other word stays unparsed), and the words after `--` of `aws-vault exec`, `op run`, `doppler run`
+  and `mise exec`. The variables are not read, so a write behind them that no rule denies is unparsed, a `kubectl` or
+  `helm` change without an explicit context is denied, and so is a commit under an identity rule. Three blind spots:
+  `HELM_KUBEAPISERVER` can redirect a named context, `GIT_DIR` can change the repository, and `TF_CLI_ARGS_*` can
+  change what a read does.
 - Inline scripts with a literal script: `bash -c`/`sh -c` (and zsh, dash, ksh), `eval`, `secret-box exec [--scrub] --`.
 - `$(...)`, backticks and process substitutions `<(...)`/`>(...)` are parsed as their own calls (nesting up to 4),
   and so are the substitutions in the body of an unquoted heredoc. A quoted heredoc runs no substitutions;
@@ -55,6 +61,8 @@ not read. Input given to an enclosing group or loop (`{ ssh host; } <<< '...'`) 
 inside it, so that form is a known gap.
 
 ### When a command is unparsed
+
+An unparsed command runs with a warning by default. `modeUnparsed=on` blocks it.
 
 These constructs make the whole command unparsed when a parsed call or its text names `git`, `gh`, `glab`, `tea`, `fj`, `kubectl`,
 `helm`, `terraform` or `tofu` anywhere (in any case, so `$GIT` counts):
@@ -92,7 +100,7 @@ These are unparsed on their own, without another tool word:
   any `e` in any script keeps every word checked, including harmless text containing `e`; this avoids guessing
   whether a script can execute commands. Path-qualified `sed` has no file exemption.
   Unknown commands stay conservative, including runners such as `xargs`, `find -exec`, `flock`,
-  `su -c`, `direnv exec`, interpreters, and programs with executable options such as `sort --compress-program`.
+  `su -c`, interpreters, and programs with executable options such as `sort --compress-program`.
   Producer checks apply only to named input executors: `xargs`, `bash`, `sh`, `zsh`, `dash`, `ksh`, `awk`, `gawk`,
   `mawk`, `perl`, `python` with an optional numeric version, `ruby`, `node`, `env`, `parallel`, `watch`, `script`,
   `ssh`, `php`, `lua`, `tclsh`, `at`, `crontab`, `batch`,
@@ -120,7 +128,7 @@ These are unparsed on their own, without another tool word:
 
 Git and forge tools use the strictest of the attribution and protected-branch modes (and identity, once rules are
 set); kubectl, helm and terraform use the context mode; a shell name uses both. `modeUnparsed=on` keeps
-those inherited modes, `dry` caps denial at reporting, and `off` removes only unparsed findings. Parsed
+those inherited modes, `dry` (the default) caps denial at reporting, and `off` removes only unparsed findings. Parsed
 checks, lookup failures and invalid configuration still apply. A git write after an unresolved directory
 change (`cd "$X" && git push`, `env -C "$X" git push`, or `git -C "$X" push`) uses the strictest active git-side mode as a lookup finding, even with
 `modeUnparsed=off`. On Claude Code, `ask` requests permission for enforced parser findings only;
@@ -269,6 +277,16 @@ separately, use a file-reading tool, or run the command yourself.
   files, `gh api`, a script file run by a shell or `source` (`bash script.sh`, `. ./x.sh`), `git pull` creating a
   merge commit, git aliases (`-c alias.x=...` or from your git config), `git tag -u`, and push configuration set
   only through `GIT_CONFIG_*` variables.
+- Not followed, so a write in them is not checked by the parsed rules. When the text names a tool it is an unparsed
+  finding, which only warns by default:
+  - `--git-dir` or `GIT_DIR` pointing at another repository;
+  - a literal script in a heredoc or here-string (`bash <<'EOF'`);
+  - a tool name in a variable (`$K apply`; silent when the text names no tool);
+  - `trap` and `alias` bodies;
+  - `xargs` and `find -exec`;
+  - other runners, such as `sops exec-env`, `uv run`, `nix develop -c`, `flock` and `watch`.
+- A push with a refspec built from a variable or substitution (`git push origin "$BRANCH"`) is denied while on a
+  protected branch, and otherwise unparsed.
 - Stricter than git: a `cd` inside `bash -c` counts for the calls after it, although it does not leave that
   shell; assignments right after a wrapper (`sudo FOO=1 git ...`) and `fish -c`, `csh -c` or `tcsh -c` scripts
   that name a tool are unparsed.

@@ -1,6 +1,6 @@
 {
   "name": "guard-rules",
-  "version": "1.1.3",
+  "version": "2.0.0",
   "description": "Blocks AI attribution in commits and PRs, direct commits to protected branches, commits under the wrong git identity, and mutating kubectl, helm and terraform calls on protected or unclassified environments, and pkill -f patterns that match the shell running the command.",
   "author": { "name": "iuliandita" },
   "userConfig": {
@@ -58,9 +58,9 @@
     "modeUnparsed": {
       "type": "string",
       "title": "Unparsed-command rule mode",
-      "description": "on keeps the active rules' modes, dry reports instead of denying unparsed commands, off disables only unparsed findings, and ask requests permission on Claude Code. Parsed checks still apply. Codex and OpenCode treat ask as on.",
+      "description": "dry lets a command the guard cannot read run with a warning, on blocks it (with the active rules' modes), off disables only unparsed findings, and ask requests permission on Claude Code. Parsed checks still apply. Codex and OpenCode treat ask as on.",
       "options": ["off", "dry", "on", "ask"],
-      "default": "on"
+      "default": "dry"
     },
     "modeContext": {
       "type": "string",

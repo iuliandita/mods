@@ -2,6 +2,28 @@
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-23
+
+`guard-rules` 2.0.0 in its Claude Code, Codex, and OpenCode manifests: commands it cannot read now pass with a warning instead of being blocked. The other plugins are unchanged.
+
+Codex users: the `guard-rules` plugin changed, so trust its hook again in `/hooks` after the update. `scripts/mods doctor` reports hooks that are still untrusted.
+
+### Changed
+
+- Breaking: `modeUnparsed` defaults to `dry`. A command `guard-rules` cannot follow passes with a one-line warning. Set `modeUnparsed` to `on` to block these commands as before. Commands it can read are still denied when they break a rule. While the options file cannot be read, git and forge writes and unparsed commands are denied (#254).
+- `git push origin "$BRANCH"` is denied while on a protected branch and gets a warning elsewhere (#254).
+
+### Added
+
+- On Claude Code the warning also shows in color under the command (#254).
+- `guard-rules` reads commands behind `direnv exec` (with `.`, `..` or a directory ending in `/`), `aws-vault exec`, `op run`, `doppler run` and `mise exec`. `kubectl` and `helm` changes there need an explicit context, `terraform` and `tofu` are judged by directory and workspace, and other writes that pass carry a warning. Reads pass silently (#254).
+
+### Known gaps
+
+- A guarded tool in a form the guard cannot read, such as `eval` or a remote command over `ssh`, now passes with a warning unless `modeUnparsed` is `on`. A command that names no guarded tool, such as `$K apply` or a script that runs one, can pass without any warning in every mode.
+- Variables loaded by those runners are not read: `HELM_KUBEAPISERVER` can redirect a named context, `GIT_DIR` can change the repository, and `TF_CLI_ARGS_*` can change what a read does. `limits.md` lists the rest.
+- Switching a workspace and applying behind a runner in one command is denied. Run the switch on its own first.
+
 ## [1.1.4] - 2026-11-25
 
 A patch for `guard-rules` 1.1.3 in its Claude Code, Codex, and OpenCode manifests. The other plugins are unchanged.
@@ -327,7 +349,8 @@ First collection prerelease. Individual plugin versions remain independent of th
   timer afterwards; `delegation-board` resets on `/clear` and prints a text table when its pane
   is not placed (Claude Desktop).
 
-[Unreleased]: https://github.com/iuliandita/mods/compare/v1.1.4...develop
+[Unreleased]: https://github.com/iuliandita/mods/compare/v2.0.0...develop
+[2.0.0]: https://github.com/iuliandita/mods/compare/v1.1.4...v2.0.0
 [1.1.4]: https://github.com/iuliandita/mods/compare/v1.1.3...v1.1.4
 [1.1.3]: https://github.com/iuliandita/mods/compare/v1.1.2...v1.1.3
 [1.1.2]: https://github.com/iuliandita/mods/compare/v1.1.1...v1.1.2

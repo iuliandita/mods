@@ -15,6 +15,8 @@ export type Simple = {
   outputs?: string[]
   unset?: string[]
   clear?: boolean
+  // The runner that set variables the guard does not see (`direnv exec`, `op run --`).
+  loaded?: string
   chdir?: string[]
   again?: boolean
 }

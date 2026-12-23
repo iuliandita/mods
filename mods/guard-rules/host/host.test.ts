@@ -57,6 +57,10 @@ test('config: a missing file is the defaults, a file that is not an object is an
   expect(await main(['hook'], o)).toBe(0)
   expect(JSON.parse(o.stdout).hookSpecificOutput.permissionDecision).toBe('deny')
   expect(o.stdout).toContain('settings are invalid')
+  // The unreadable file may have set modeUnparsed=on, so an unparsed write is denied too.
+  const unparsed = io(call('xargs git push'))
+  await main(['hook'], unparsed)
+  expect(JSON.parse(unparsed.stdout).hookSpecificOutput.permissionDecision).toBe('deny')
   writeConfig('{}')
 })
 
@@ -132,16 +136,20 @@ test('unparsed modes report or disable parser findings on both host adapters', a
   let hook: (e: { tool: string; input: unknown }) => Promise<void> | void = () => {}
   await setup({ location: { directory: repo }, tool: { hook: async (_name, cb) => void (hook = cb) } }, { config: configFile })
   const warnings = spyOn(console, 'error').mockImplementation(() => {})
-  for (const mode of ['on', 'dry', 'off', 'ask']) {
+  const warning = 'guard-rules: let through unchecked, could not read: xargs with git among its words'
+  for (const mode of ['on', 'dry', undefined, 'off', 'ask']) {
     writeConfig(JSON.stringify({ modeUnparsed: mode }))
+    warnings.mockClear()
     const o = io(call('xargs git push'))
     await main(['hook'], o)
     if (mode === 'on' || mode === 'ask') {
       expect(JSON.parse(o.stdout).hookSpecificOutput.permissionDecision).toBe('deny')
       await expect(Promise.resolve(hook({ tool: 'shell', input: { command: 'xargs git push' } }))).rejects.toThrow('unparsed')
     } else {
-      expect(o.stdout.includes('dry run')).toBe(mode === 'dry')
+      // Plain text: neither host says whether what shows it renders color.
+      expect(o.stdout).toBe(mode === 'off' ? '' : JSON.stringify({ systemMessage: warning }))
       await hook({ tool: 'shell', input: { command: 'xargs git push' } })
+      expect(warnings.mock.calls).toEqual(mode === 'off' ? [] : [[warning]])
     }
     const parsed = io(call('git commit -m x'))
     await main(['hook'], parsed)

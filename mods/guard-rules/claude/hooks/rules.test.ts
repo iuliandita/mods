@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { evaluate, formatDeny, parseConfig, type Config, type Env } from './rules'
+import { evaluate, formatDeny, formatDry, parseConfig, type Config, type Env } from './rules'
 
 type Repo = {
   branch?: string | null
@@ -84,8 +84,9 @@ const IDENTITIES = JSON.stringify([
   { prefix: '~/office/', email: 'me@work.example' },
 ])
 
+// Unparsed findings deny here, so a test sees them next to the other rules; the shipped default only warns.
 function cfg(options: Record<string, string> = {}): Config {
-  return parseConfig(options)
+  return parseConfig({ modeUnparsed: 'on', ...options })
 }
 
 const heredoc = (msg: string) => `git commit -m "$(cat <<'EOF'\n${msg}\nEOF\n)"`
@@ -492,6 +493,14 @@ test('env -C moves the directory of the wrapped command, and a non-literal one i
   }
 })
 
+test('the warning is one short line that names what was not read, without control characters', async () => {
+  const both = await evaluate('f() { :; }; git status; kubectl get pods', parseConfig({}), fakeEnv())
+  expect(formatDry(both.dry)).toBe('guard-rules: let through unchecked, could not read: a function definition')
+  const mixed = await evaluate('f() { :; }; git push origin main', parseConfig({ modeProtectedBranch: 'dry' }), fakeEnv())
+  expect(formatDry(mixed.dry)).toMatch(/^guard-rules: let through unchecked, could not read: a function definition \| guard-rules \(dry run\): .*main/)
+  expect(formatDry([{ rule: 'unparsed', mode: 'dry', message: '', why: 'x\x1b[31m\ny' }])).not.toMatch(/[\x00-\x1f]/)
+})
+
 test('sudo -D and --chdir move the directory of the wrapped command, and a non-literal one is unknown', async () => {
   for (const command of ['cd /w/envs/dev && sudo -D /w/envs/prod terraform apply', 'cd /w/envs/dev && sudo --chdir=../prod terraform apply', 'cd /w/envs/dev && sudo -u root --chdir "$D" terraform apply']) {
     expect((await evaluate(command, cfg(), fakeEnv({ workspace: 'default' }))).enforced, command).toHaveLength(1)
@@ -703,7 +712,7 @@ test('unparsed mode caps only parser findings and preserves the inherited defaul
     const parsed = await evaluate('git push origin main', cfg({ modeUnparsed: mode }), fakeEnv())
     expect(parsed.enforced.map((x) => x.rule)).toContain('protected-branch')
   }
-  expect(cfg().unparsed).toBe('on')
+  expect(parseConfig({}).unparsed).toBe('dry')
   expect(cfg({ modeUnparsed: 'ask' }).error).toBeUndefined()
   expect(cfg({ modeUnparsed: 'ask' }).unparsed).toBe('ask')
   expect(cfg({ modeUnparsed: 'invalid' }).error).toContain('modeUnparsed must be off, dry, on or ask')
