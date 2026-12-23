@@ -13,7 +13,7 @@ export type Local = { why: string; tools: string[] }
 export type Parsed = { calls: Call[]; ok: boolean; opaque: string[]; local: Local[]; remote: Call[] }
 
 // A command the guard does not look through that names one of these later runs it in a way the guard cannot follow
-// (xargs, flock, `find -exec`, `direnv exec`, `su -c '...'`), unless the head only prints or searches text.
+// (xargs, flock, `find -exec`, `su -c '...'`), unless the head only prints or searches text.
 const OPAQUE_TOOLS = new Set(['git', 'gh', 'glab', 'tea', 'fj', 'kubectl', 'helm', 'terraform', 'tofu', ...SHELLS])
 // `cat` only copies its input, so a commit message heredoc (`"$(cat <<'EOF' ...)"`) that names a tool stays data.
 const TEXT_HEADS = new Set(['echo', 'printf', 'man', 'which', 'type', 'grep', 'rg', 'cat'])
@@ -210,7 +210,7 @@ function emitToolCalls(w: Walk, s: Step): void {
   for (const n of w.st.names) {
     // Only the variables the guard reads can change a verdict, so the others do not multiply the calls.
     if (!READ_ENV.test(n) && !IDENTITY_ENV.test(n)) continue
-    if (u.clear || u.unset.has(n) || Object.hasOwn(u.assigns, n)) continue
+    if (u.clear === true || u.unset.has(n) || Object.hasOwn(u.assigns, n)) continue
     const values = w.st.proc.get(`env:${n}`)
     combos = combos.flatMap((c) =>
       values.map((v) => (v === REAL ? c : v === UNKNOWN ? { ...c, unknown: true } : v === UNSET ? { ...c, gone: [...c.gone, n] } : { ...c, env: { ...c.env, [n]: v } })),
@@ -291,7 +291,7 @@ function inlineScript(w: Walk, s: Step): void {
   for (const why of inner.opaque) mark(w, why)
   // The wrapper's own assignments and `env -u`/`-i` apply to the inner script, which runs in the wrapper's place in the chain.
   const outer = u.assigns
-  const drop = { unset: [...u.unset], clear: u.clear || resetsInfraEnv(s), chdir: u.chdir }
+  const drop = { unset: [...u.unset], clear: resetsInfraEnv(s) || u.clear, chdir: u.chdir }
   w.queue.splice(s.idx + 1, 0, ...inner.cmds.map((c) => ({ ...c, op: c.op === '' ? s.cmd.op : c.op, ...(c.argv.length ? { assigns: { ...outer, ...c.assigns }, ...drop } : {}) })))
 }
 

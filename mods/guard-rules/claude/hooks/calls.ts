@@ -1,5 +1,5 @@
 import type { Flow } from './flow'
-import type { Simple } from './lex'
+import type { Cleared, Simple } from './lex'
 import { hasVariable, joinPath } from './paths'
 import { IDENTITY_ENV } from './words'
 
@@ -39,7 +39,7 @@ export type InfraCall = {
   dir: string
   assigns: Record<string, string>
   unset?: string[]
-  clear?: boolean
+  clear?: Cleared
   context?: string
   kubeconfig?: string
   custom?: boolean
@@ -170,7 +170,7 @@ export function parseGit(s: Simple, argv: string[], dyn0: boolean[], dir0: strin
     if (dyn0[j] || refers(j) || (dyn[j] && positional > 0)) mark('a git push remote or refspec built from a variable, substitution, glob or secret placeholder')
     if (!a.startsWith('-')) positional++
   }
-  const scrubbed = s.clear || s.unset?.some((k) => IDENTITY_ENV.test(k))
+  const scrubbed = Boolean(s.clear) || s.unset?.some((k) => IDENTITY_ENV.test(k))
   const dynArgs = dyn.slice(i + 1)
   return {
     call: {

@@ -510,7 +510,7 @@ function parseGit(s, argv, dyn0, dir0, home, flow, mark) {
     if (!a.startsWith("-"))
       positional++;
   }
-  const scrubbed = s.clear || s.unset?.some((k) => IDENTITY_ENV.test(k));
+  const scrubbed = Boolean(s.clear) || s.unset?.some((k) => IDENTITY_ENV.test(k));
   const dynArgs = dyn.slice(i + 1);
   return {
     call: {
@@ -1729,6 +1729,9 @@ function unwrap(s) {
       ({ argv, dyn } = unwrapEnv(argv, dyn, assigns, dropped));
     } else if (head === "rtk") {
       keep(argv.slice(argv[1] === "proxy" ? 2 : 1));
+    } else if (head === "direnv" && argv[1] === "exec" && argv.length > 3 && (!toolWords(basename(argv[2])).length || toolWords(basename(argv[3])).length)) {
+      dropped.clear ||= "envrc";
+      keep(argv.slice(3));
     } else if (Object.hasOwn(WRAPPERS, head)) {
       const r = skipOptions(argv, WRAPPERS[head], dropped.chdir);
       keep(argv.slice(r.at));
@@ -1921,7 +1924,7 @@ function emitToolCalls(w, s) {
   for (const n of w.st.names) {
     if (!READ_ENV.test(n) && !IDENTITY_ENV.test(n))
       continue;
-    if (u.clear || u.unset.has(n) || Object.hasOwn(u.assigns, n))
+    if (u.clear === true || u.unset.has(n) || Object.hasOwn(u.assigns, n))
       continue;
     const values = w.st.proc.get(`env:${n}`);
     combos = combos.flatMap((c) => values.map((v) => v === REAL ? c : v === UNKNOWN ? { ...c, unknown: true } : v === UNSET ? { ...c, gone: [...c.gone, n] } : { ...c, env: { ...c.env, [n]: v } }));
@@ -2007,7 +2010,7 @@ function inlineScript(w, s) {
   for (const why of inner.opaque)
     mark(w, why);
   const outer = u.assigns;
-  const drop = { unset: [...u.unset], clear: u.clear || resetsInfraEnv(s), chdir: u.chdir };
+  const drop = { unset: [...u.unset], clear: resetsInfraEnv(s) || u.clear, chdir: u.chdir };
   w.queue.splice(s.idx + 1, 0, ...inner.cmds.map((c) => ({ ...c, op: c.op === "" ? s.cmd.op : c.op, ...c.argv.length ? { assigns: { ...outer, ...c.assigns }, ...drop } : {} })));
 }
 function markSwitch(w, s) {
@@ -2978,7 +2981,7 @@ async function candidates(call, env, state) {
 async function candidatesAt(call, env, state, p) {
   const first = (r) => r.ok ? r.out.split(`
 `)[0]?.trim() ?? "" : "";
-  const changed = changedEnvironment(call, env.home);
+  const changed = changedEnvironment(call.clear === "envrc" && call.context ? { ...call, clear: false } : call, env.home);
   if (call.tool === "kubectl" || call.tool === "helm") {
     const named = call.context || (call.tool === "helm" ? call.assigns.HELM_KUBECONTEXT : "");
     if (named && hasVariable(named))

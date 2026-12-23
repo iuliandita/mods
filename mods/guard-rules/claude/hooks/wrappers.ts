@@ -1,6 +1,6 @@
-import { type Simple } from './lex'
+import { type Cleared, type Simple } from './lex'
 import { basename } from './paths'
-import { ASSIGN, liftAssigns } from './words'
+import { ASSIGN, liftAssigns, toolWords } from './words'
 
 const KEYWORDS = new Set(['{', '}', '!', 'if', 'then', 'do', 'else', 'elif', 'while', 'until', 'builtin', 'nohup'])
 export const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh'])
@@ -90,7 +90,7 @@ function splitEnvString(s: string): { words: string[]; dyn: boolean[]; ok: boole
 }
 
 // `opaque` names why the wrapped command cannot be followed.
-type Dropped = { unset: Set<string>; clear: boolean; chdir: string[]; opaque: string[] }
+type Dropped = { unset: Set<string>; clear: Cleared; chdir: string[]; opaque: string[] }
 
 // `env` options and assignments; `-u` and `-i` drop assignments, and an `-S STRING` is split into words that
 // are parsed again as env arguments.
@@ -184,7 +184,7 @@ function skipOptions(argv: string[], spec: (typeof WRAPPERS)[string], chdir: str
   return { at: k + (spec.skip ?? 0), shell }
 }
 
-// Strips wrappers (env, the WRAPPERS table, rtk, keywords) from the front of a command, with the assignments
+// Strips wrappers (env, the WRAPPERS table, rtk, `direnv exec DIR`, keywords) from the front of a command, with the assignments
 // after a keyword (`then X=1 cmd`). `negated` means a `!` was stripped; `bare` that only keywords were. `dyn` follows `argv`.
 export function unwrap(s: Simple): { argv: string[]; dyn: boolean[]; assigns: Record<string, string>; negated: boolean; bare: boolean } & Dropped {
   let argv = s.argv
@@ -211,6 +211,10 @@ export function unwrap(s: Simple): { argv: string[]; dyn: boolean[]; assigns: Re
       ;({ argv, dyn } = unwrapEnv(argv, dyn, assigns, dropped))
     } else if (head === 'rtk') {
       keep(argv.slice(argv[1] === 'proxy' ? 2 : 1))
+    } else if (head === 'direnv' && argv[1] === 'exec' && argv.length > 3 && (!toolWords(basename(argv[2]!)).length || toolWords(basename(argv[3]!)).length)) {
+      // direnv runs DIR itself when it is a file, so a DIR named like a tool counts only before a tool.
+      dropped.clear ||= 'envrc'
+      keep(argv.slice(3))
     } else if (Object.hasOwn(WRAPPERS, head)) {
       const r = skipOptions(argv, WRAPPERS[head]!, dropped.chdir)
       keep(argv.slice(r.at))

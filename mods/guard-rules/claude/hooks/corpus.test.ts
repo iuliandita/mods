@@ -497,7 +497,20 @@ export const ROWS: Row[] = [
   ['sudo /usr/bin/git push origin main', 'D:protected-branch'],
   ['flock /tmp/lock /usr/bin/git push origin main', 'U'],
   [`su -c '/usr/bin/git push origin main'`, 'U'],
-  ['direnv exec . /usr/bin/git push origin main', 'U'],
+  ['direnv exec . /usr/bin/git push origin main', 'D:protected-branch'],
+  ['direnv exec . git push origin feature/x', 'A'],
+  ['direnv exec . git commit -m x', 'D:identity', { options: RULES }],
+  // The .envrc may point anywhere, so only an explicit context names the target; dev, the directory and the workspace do not.
+  ...['terraform apply', 'tofu destroy', 'env TF_WORKSPACE=dev terraform apply', 'kubectl apply -f a', 'helm upgrade x ./c', "bash -c 'terraform apply'"]
+    .map((cmd): Row => [`direnv exec . ${cmd}`, 'D:context', { world: { cwd: '/w/dev', workspace: 'dev' } }]),
+  ...['direnv exec . kubectl --context prod-eu apply -f a', 'direnv exec "$D" helm --kube-context prod-eu upgrade x ./c', 'sudo direnv exec . kubectl --context kind-dev apply -f a',
+    'env -i direnv exec . kubectl --context kind-dev apply -f a', 'export HELM_KUBEAPISERVER=https://x && direnv exec . helm --kube-context kind-dev upgrade x ./c',
+    'direnv exec . kubectl config use-context kind-dev && kubectl apply -f a', 'sudo direnv exec . bash -c "kubectl --context kind-dev apply -f a"'].map((cmd): Row => [cmd, 'D:context']),
+  ...['terraform plan', 'terraform state pull', 'kubectl get pods', 'helm list', 'kubectl --context kind-dev apply -f a', 'helm --kube-context kind-dev upgrade x ./c'].map((cmd): Row => [`direnv exec . ${cmd}`, 'A', PROD]),
+  ['direnv exec ./terraform terraform plan', 'A'],
+  ['direnv exec ./terraform terraform apply', 'D:context'],
+  // direnv runs its first argument when that is a file.
+  ['direnv exec /usr/bin/git push origin main', 'U'],
   ['/usr/bin/git push origin main', 'D:protected-branch'],
   ['./terraform apply', 'D:context', { world: { workspace: 'prod' } }],
   [`secret-box exec -- 'git status'`, 'A'],

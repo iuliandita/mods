@@ -59,7 +59,9 @@ Kubernetes and Terraform mutations unclassified; reads still pass. Run setup sep
 only at execution time.
 
 Removed or empty target variables, `env -i`, a changed `HOME`, and `sudo`/`doas` environments count as
-`(custom target)`. The guard cannot replay those environments in its inherited context lookups.
+`(custom target)`. The guard cannot replay those environments in its inherited context lookups. The same goes for
+`direnv exec DIR`, since the `.envrc` can set any of them: `direnv exec . terraform apply` is denied as unclassified,
+while an explicit `--context` or `--kube-context` is classified by its name. Reads pass.
 
 `TF_CLOUD_ORGANIZATION`, `TF_CLOUD_HOSTNAME` and `TF_CLOUD_PROJECT` overrides make Terraform mutations
 custom targets. An assigned `TF_CLI_ARGS` or `TF_CLI_ARGS_*` also makes normally read-exempt calls count
@@ -175,12 +177,15 @@ model does not see it. A write hidden in one of these passes:
 - `eval` with a script built from a variable, and a shell reading its script from stdin;
 - a sourced script (`. ./deploy.sh && git status`);
 - a commit, push or cluster change run over `ssh`, where the guard cannot look up the repository or context;
-- a variable as the command word (`$K apply`), and a runner the guard does not model
-  (`xargs git push`, `direnv exec . terraform apply`), whatever environment it reaches.
+- a variable as the command word (`${K:-kubectl} apply`), and a runner the guard does not model
+  (`xargs git push`), whatever environment it reaches.
 
 Set `modeUnparsed` to `on` to block these again. What the guard can read is still denied, also next to
 something it cannot: a commit on `main` inside a function or a `case`, `git -C "$d" commit`, and
 `kubectl --context prod-eu "$@"`.
+
+A command whose text names no guarded tool can pass without any warning, also with `modeUnparsed=on`: `$K apply`
+with `K` set outside the command, or a script or `make` target that runs git or kubectl itself.
 
 Claude Code shows the line as a toast, and under the command in the theme's warning color (no color with
 `NO_COLOR` set; a command folded into a group has only the toast). Codex shows it as a hook message and OpenCode

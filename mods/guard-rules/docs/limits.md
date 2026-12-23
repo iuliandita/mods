@@ -28,7 +28,9 @@ case (`GIT`, found on a case-insensitive file system) is unparsed.
   exported earlier in the command; otherwise both the new and the old value are possible.
 - Wrappers: `env` (including `-S`, `-u`, `-i`, `-C`; `-P`/`--path` is unparsed), `command`, `exec`, `sudo`, `doas`, `nice`, `ionice`,
   `time`, `timeout`, `stdbuf`, `chronic`, `setsid`, `nohup`, `builtin`, `rtk` (a command-prefix wrapper), with
-  their value-taking options.
+  their value-taking options. `direnv exec DIR` too, unless DIR is named like a tool and the next word is not one
+  (direnv runs DIR itself when it is a file). The `.envrc` is not read: under an identity rule a commit is denied,
+  a cluster or workspace change needs an explicit `--context` or `--kube-context`, and a `GIT_DIR` it sets is not seen.
 - Inline scripts with a literal script: `bash -c`/`sh -c` (and zsh, dash, ksh), `eval`, `secret-box exec [--scrub] --`.
 - `$(...)`, backticks and process substitutions `<(...)`/`>(...)` are parsed as their own calls (nesting up to 4),
   and so are the substitutions in the body of an unquoted heredoc. A quoted heredoc runs no substitutions;
@@ -94,7 +96,7 @@ These are unparsed on their own, without another tool word:
   any `e` in any script keeps every word checked, including harmless text containing `e`; this avoids guessing
   whether a script can execute commands. Path-qualified `sed` has no file exemption.
   Unknown commands stay conservative, including runners such as `xargs`, `find -exec`, `flock`,
-  `su -c`, `direnv exec`, interpreters, and programs with executable options such as `sort --compress-program`.
+  `su -c`, interpreters, and programs with executable options such as `sort --compress-program`.
   Producer checks apply only to named input executors: `xargs`, `bash`, `sh`, `zsh`, `dash`, `ksh`, `awk`, `gawk`,
   `mawk`, `perl`, `python` with an optional numeric version, `ruby`, `node`, `env`, `parallel`, `watch`, `script`,
   `ssh`, `php`, `lua`, `tclsh`, `at`, `crontab`, `batch`,
