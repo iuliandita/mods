@@ -3373,10 +3373,10 @@ var ATTRIBUTION_HINT = " If this text is not part of a commit or PR message, run
 function parseList(value, fallback) {
   return String(value ?? fallback).split(",").map((v) => v.trim()).filter(Boolean);
 }
-function parseMode(value, name, errors) {
+function parseMode(value, name, errors, fallback = "on") {
   const v = value === undefined || value === null ? "" : String(value).trim().toLowerCase();
   if (v === "")
-    return "on";
+    return fallback;
   if (v === "off" || v === "dry" || v === "on")
     return v;
   errors.push(`${name} must be ${name === "modeUnparsed" ? "off, dry, on or ask" : "off, dry or on"}`);
@@ -3407,7 +3407,7 @@ function parseConfig(options) {
     identity: parseMode(options.modeIdentity, "modeIdentity", errors),
     context: parseMode(options.modeContext, "modeContext", errors),
     selfKill: parseMode(options.modeSelfKill, "modeSelfKill", errors),
-    unparsed: String(options.modeUnparsed ?? "").trim().toLowerCase() === "ask" ? "ask" : parseMode(options.modeUnparsed, "modeUnparsed", errors),
+    unparsed: String(options.modeUnparsed ?? "").trim().toLowerCase() === "ask" ? "ask" : parseMode(options.modeUnparsed, "modeUnparsed", errors, "dry"),
     protectedBranches: branches,
     unprotectedRepos: parseList(options.unprotectedRepos, ""),
     identityRules,
@@ -3495,11 +3495,12 @@ function unparsedViolations(command, parsed, guarded, cfg) {
     out.push({
       rule: "unparsed",
       mode: cap(strictest(cfg.identityRules.length ? [cfg.attribution, cfg.protectedBranch, cfg.identity] : [cfg.attribution, cfg.protectedBranch])),
-      message: `unparsed: this command uses ${gitWhy}, which the guard cannot follow, and it names git or a forge CLI. ${hint}`
+      message: `unparsed: this command uses ${gitWhy}, which the guard cannot follow, and it names git or a forge CLI. ${hint}`,
+      why: gitWhy
     });
   }
   if (infraWhy !== undefined) {
-    out.push({ rule: "unparsed", mode: cap(cfg.context), message: `unparsed: this command uses ${infraWhy}, which the guard cannot follow, and it names kubectl, helm or terraform. ${hint}` });
+    out.push({ rule: "unparsed", mode: cap(cfg.context), message: `unparsed: this command uses ${infraWhy}, which the guard cannot follow, and it names kubectl, helm or terraform. ${hint}`, why: infraWhy });
   }
   return out;
 }
@@ -3604,6 +3605,14 @@ function formatDeny(violations) {
   return violations.map((v) => `guard-rules: ${v.message}`).join(`
 `);
 }
+function formatDry(violations) {
+  const unread = [...new Set(violations.flatMap((v) => v.why ?? []))];
+  const rest = violations.filter((v) => v.why === undefined).map((v) => v.message);
+  return [
+    ...unread.length ? [`guard-rules: let through unchecked, could not read: ${unread.join("; ")}`] : [],
+    ...rest.length ? [`guard-rules (dry run): ${rest.join(" | ")}`] : []
+  ].join(" | ").replace(/[\x00-\x1f\x7f-\x9f]+/g, " ");
+}
 
 // mods/guard-rules/host/env.ts
 import { mkdirSync, readFileSync as readFileSync2, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
@@ -3703,7 +3712,7 @@ function warnAskOnce(warn, store) {
 }
 function loadConfig(path) {
   const loaded = loadOptions("guard-rules", path);
-  return loaded.error ? { ...parseConfig({}), error: loaded.error } : parseConfig(loaded.options);
+  return loaded.error ? { ...parseConfig({ modeUnparsed: "on" }), error: loaded.error } : parseConfig(loaded.options);
 }
 function loadClasses(path = storePath()) {
   let text;
@@ -3811,7 +3820,7 @@ async function checkCommand(command, cfg, env) {
     if (verdict.enforced.length)
       return { deny: hostText(formatDeny(verdict.enforced)) };
     if (verdict.dry.length)
-      return { notice: hostText(`guard-rules (dry run): ${verdict.dry.map((v) => v.message).join(" | ")}`) };
+      return { notice: hostText(formatDry(verdict.dry)) };
     return {};
   } catch {
     return { deny: FAILED };

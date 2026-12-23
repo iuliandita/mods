@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 
 import { evaluate, parseConfig, type Env } from './rules'
 
-// Verdicts: A allow, U unparsed, D:<rule> denied by that rule. The current branch is feature/x and the current
+// Verdicts, with modeUnparsed=on so every unparsed finding shows: A allow, U unparsed, D:<rule> denied by that rule. The current branch is feature/x and the current
 // kube context kind-dev (relaxed, as kind-* is).
 type Want = 'A' | 'U' | `D:${string}`
 // `branches` maps a directory to its branch; `tagged` means a tag shares the branch's name.
@@ -764,7 +764,7 @@ export const KNOWN_GAPS = new Set<string>([
 
 export async function verdict([cmd, want, extra = {}]: Row): Promise<{ ok: boolean; got: string[] }> {
   const env = fakeEnv(extra.world)
-  const v = await evaluate(cmd, parseConfig(extra.options ?? {}), env)
+  const v = await evaluate(cmd, parseConfig({ modeUnparsed: 'on', ...extra.options }), env)
   const got: string[] = v.enforced.map((x) => x.rule)
   const hit = want === 'A' ? got.length === 0 : want === 'U' ? got.includes('unparsed') : got.includes(want.slice(2))
   return { ok: hit && (extra.probe?.(env.probes) ?? true), got }
@@ -787,6 +787,22 @@ test('corpus: every row gets its verdict, and every known gap still mismatches',
   expect(wrong).toEqual([])
   expect(closed).toEqual([])
   expect([...KNOWN_GAPS].filter((k) => !ROWS.some((r) => keyOf(r) === k))).toEqual([])
+})
+
+test('defaults: an unparsed command only warns, and the parsed rules still deny inside syntax the guard cannot follow', async () => {
+  for (const cmd of ['f() { :; }; git status', 'eval "$X git push"', '. ./x.sh && git status', 'ssh h git push origin main', 'xargs kubectl apply']) {
+    const v = await evaluate(cmd, parseConfig({}), fakeEnv())
+    expect([v.enforced, v.dry.map((x) => x.rule)], cmd).toEqual([[], ['unparsed']])
+  }
+  for (const [cmd, rule] of [
+    ['f() { git commit -m x; }; f', 'protected-branch'],
+    ['case $x in a) git commit -m x ;; esac', 'protected-branch'],
+    ['git -C "$d" commit -m x', 'lookup'],
+    ['kubectl --context prod-eu "$@"', 'context'],
+  ] as const) {
+    const v = await evaluate(cmd, parseConfig({}), fakeEnv({ branch: 'main' }))
+    expect(v.enforced.map((x) => x.rule), cmd).toContain(rule)
+  }
 })
 
 // Every way of spelling `git push origin main` (on feature/x), bare and wrapped, is denied or unparsed.
@@ -826,7 +842,7 @@ test('property: every form of git push origin main, bare or wrapped, is denied o
   for (const [line, tail] of PUSH_FORMS) {
     for (const wrap of WRAPS) {
       const cmd = wrap(line, tail)
-      const v = await evaluate(cmd, parseConfig({}), fakeEnv())
+      const v = await evaluate(cmd, parseConfig({ modeUnparsed: 'on' }), fakeEnv())
       if (!v.enforced.some((x) => x.rule === 'protected-branch' || x.rule === 'unparsed')) missed.push(cmd)
     }
   }

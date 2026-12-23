@@ -33,7 +33,7 @@ function fakeEnv({ cwd = '/w/x', context = 'prod', workspace = 'default' }: Worl
 
 const IDENTITY = { identityRules: JSON.stringify([{ prefix: '~/personal/', email: 'me@ok.example' }]) }
 const rules = async (command: string, world: World = {}, options: Record<string, string> = {}) =>
-  (await evaluate(command, parseConfig(options), fakeEnv(world))).enforced.map((v) => v.rule)
+  (await evaluate(command, parseConfig({ modeUnparsed: 'on', ...options }), fakeEnv(world))).enforced.map((v) => v.rule)
 
 test('state: an unexported shell variable is not environment, and export -n or +x removes it', async () => {
   for (const command of [

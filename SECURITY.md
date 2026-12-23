@@ -29,7 +29,8 @@ cases and limits.
 
 ### guard-rules
 
-`guard-rules` defaults to denying enforced parser findings. Its opt-in `modeUnparsed=ask` uses
+`guard-rules` lets a command it cannot read run with a warning by default, so a write hidden in `eval`, a
+sourced script or ssh passes; `modeUnparsed=on` denies those findings. Its opt-in `modeUnparsed=ask` uses
 Claude Code's permission flow for those findings only, trusting the person approving syntax the
 guard cannot inspect. Enforced parsed violations and failed checks still deny; unanswered requests
 denied in the checked headless permission modes, including bypass mode. Other hosts fall back to

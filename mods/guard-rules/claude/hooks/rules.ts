@@ -9,7 +9,8 @@ import { SHELL_NAMES, toolWords } from './words'
 export type Mode = 'off' | 'dry' | 'on'
 export type UnparsedMode = Mode | 'ask'
 export type RuleId = 'attribution' | 'protected-branch' | 'identity' | 'context' | 'unparsed' | 'config' | 'lookup' | 'selfkill'
-export type Violation = { rule: RuleId; mode: Mode; message: string }
+// `why` names the construct an unparsed finding could not follow, for the one-line warning.
+export type Violation = { rule: RuleId; mode: Mode; message: string; why?: string }
 export type IdentityRule = { prefix: string; email: string }
 
 export type Config = {
@@ -83,9 +84,9 @@ function parseList(value: unknown, fallback: string): string[] {
     .filter(Boolean)
 }
 
-function parseMode(value: unknown, name: string, errors: string[]): Mode {
+function parseMode(value: unknown, name: string, errors: string[], fallback: Mode = 'on'): Mode {
   const v = value === undefined || value === null ? '' : String(value).trim().toLowerCase()
-  if (v === '') return 'on'
+  if (v === '') return fallback
   if (v === 'off' || v === 'dry' || v === 'on') return v
   errors.push(`${name} must be ${name === 'modeUnparsed' ? 'off, dry, on or ask' : 'off, dry or on'}`)
   return 'on'
@@ -126,7 +127,7 @@ export function parseConfig(options: Readonly<Record<string, unknown>>): Config 
     identity: parseMode(options.modeIdentity, 'modeIdentity', errors),
     context: parseMode(options.modeContext, 'modeContext', errors),
     selfKill: parseMode(options.modeSelfKill, 'modeSelfKill', errors),
-    unparsed: String(options.modeUnparsed ?? '').trim().toLowerCase() === 'ask' ? 'ask' : parseMode(options.modeUnparsed, 'modeUnparsed', errors),
+    unparsed: String(options.modeUnparsed ?? '').trim().toLowerCase() === 'ask' ? 'ask' : parseMode(options.modeUnparsed, 'modeUnparsed', errors, 'dry'),
     protectedBranches: branches,
     unprotectedRepos: parseList(options.unprotectedRepos, ''),
     identityRules,
@@ -213,10 +214,11 @@ function unparsedViolations(command: string, parsed: Parsed, guarded: Call[], cf
       rule: 'unparsed',
       mode: cap(strictest(cfg.identityRules.length ? [cfg.attribution, cfg.protectedBranch, cfg.identity] : [cfg.attribution, cfg.protectedBranch])),
       message: `unparsed: this command uses ${gitWhy}, which the guard cannot follow, and it names git or a forge CLI. ${hint}`,
+      why: gitWhy,
     })
   }
   if (infraWhy !== undefined) {
-    out.push({ rule: 'unparsed', mode: cap(cfg.context), message: `unparsed: this command uses ${infraWhy}, which the guard cannot follow, and it names kubectl, helm or terraform. ${hint}` })
+    out.push({ rule: 'unparsed', mode: cap(cfg.context), message: `unparsed: this command uses ${infraWhy}, which the guard cannot follow, and it names kubectl, helm or terraform. ${hint}`, why: infraWhy })
   }
   return out
 }
@@ -314,4 +316,15 @@ export async function evaluate(command: string, cfg: Config, rawEnv: Env): Promi
 
 export function formatDeny(violations: Violation[]): string {
   return violations.map((v) => `guard-rules: ${v.message}`).join('\n')
+}
+
+// The warning for findings that do not deny: one plain line, shown to the user only. A finding can quote a word of
+// the command, so control characters (a newline, an escape sequence) are dropped.
+export function formatDry(violations: Violation[]): string {
+  const unread = [...new Set(violations.flatMap((v) => v.why ?? []))]
+  const rest = violations.filter((v) => v.why === undefined).map((v) => v.message)
+  return [
+    ...(unread.length ? [`guard-rules: let through unchecked, could not read: ${unread.join('; ')}`] : []),
+    ...(rest.length ? [`guard-rules (dry run): ${rest.join(' | ')}`] : []),
+  ].join(' | ').replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ')
 }

@@ -56,6 +56,8 @@ inside it, so that form is a known gap.
 
 ### When a command is unparsed
 
+An unparsed command runs with a warning by default. `modeUnparsed=on` blocks it.
+
 These constructs make the whole command unparsed when a parsed call or its text names `git`, `gh`, `glab`, `tea`, `fj`, `kubectl`,
 `helm`, `terraform` or `tofu` anywhere (in any case, so `$GIT` counts):
 
@@ -120,7 +122,7 @@ These are unparsed on their own, without another tool word:
 
 Git and forge tools use the strictest of the attribution and protected-branch modes (and identity, once rules are
 set); kubectl, helm and terraform use the context mode; a shell name uses both. `modeUnparsed=on` keeps
-those inherited modes, `dry` caps denial at reporting, and `off` removes only unparsed findings. Parsed
+those inherited modes, `dry` (the default) caps denial at reporting, and `off` removes only unparsed findings. Parsed
 checks, lookup failures and invalid configuration still apply. A git write after an unresolved directory
 change (`cd "$X" && git push`, `env -C "$X" git push`, or `git -C "$X" push`) uses the strictest active git-side mode as a lookup finding, even with
 `modeUnparsed=off`. On Claude Code, `ask` requests permission for enforced parser findings only;

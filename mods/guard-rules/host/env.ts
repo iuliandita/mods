@@ -44,10 +44,11 @@ export function warnAskOnce(warn: (message: string) => void, store?: string): vo
 }
 
 // The Claude plugin's option names and string values. A missing file is the defaults; a file that cannot be read as
-// an object makes the config invalid, which denies git and forge writes until it is fixed.
+// an object makes the config invalid, which denies git and forge writes until it is fixed, unparsed ones included: the
+// file may have asked for that.
 export function loadConfig(path?: string): Config {
   const loaded = loadOptions('guard-rules', path)
-  return loaded.error ? { ...parseConfig({}), error: loaded.error } : parseConfig(loaded.options)
+  return loaded.error ? { ...parseConfig({ modeUnparsed: 'on' }), error: loaded.error } : parseConfig(loaded.options)
 }
 
 // An absent store is empty. One that exists but cannot be read throws, so the caller denies: reading it as empty
