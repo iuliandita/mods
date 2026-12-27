@@ -466,6 +466,9 @@ function inheritedWords(w: Walk, idx: number): string[] {
   const opensGroup = (cmd: Simple) => groupWords(cmd).some((a) => OPENERS.has(a))
   // `<&3` may read what any group around it opened, not only the closest source of stdin.
   let anySource = own.stdin === 'copy'
+  // The descriptor it reads, while that is certain.
+  const copied = (cmd?: Simple) => (cmd?.copyOf && cmd.fds?.[cmd.copyOf] === undefined ? cmd.copyOf : undefined)
+  let source = copied(own)
   if (piped(own) && !opensGroup(own) && !anySource) return previousStage(w, idx)
 
   const script = own.script ?? ''
@@ -482,11 +485,14 @@ function inheritedWords(w: Walk, idx: number): string[] {
   // A repeated loop body stands after its loop. Its first copy is checked in place, so only the exec words that the
   // loop leaves for the next round count here.
   let loopWords: string[] | undefined
+  // An `exec` may have changed any descriptor.
+  let reopened = false
   const ownGroup = CLOSERS.has(own.argv[0] ?? '')
   for (let j = idx; j >= 0 && !loopWords; j--) {
     const cmd = w.queue[j]!
     if ((j !== idx || own.again) && skip(cmd)) continue
     if (!inside(cmd)) break
+    if (cmd.argv.includes('exec')) reopened = true
     if (j !== idx && cmd.argv.at(-1) === 'exec' && groupWords(cmd).length === cmd.argv.length - 1 && (!piped(cmd) || opensGroup(cmd)) && !forked(j) && !(cmd.script ?? '').slice(script.length).includes('s')) {
       (closed.at(-1)?.words ?? execs.at(-1)!).push(...redirectWords(w, j))
     }
@@ -519,7 +525,7 @@ function inheritedWords(w: Walk, idx: number): string[] {
 
   // What the end of each enclosing group redirects: a heredoc, a here-string, `< file` or `< <(...)`. Text on another
   // descriptor (`3<<< text`) counts, but does not replace the stdin of the groups further out.
-  const redirects: { words: string[]; replaces: boolean; copies: boolean }[] = []
+  const redirects: { words: string[]; replaces: boolean; copies: boolean; cmd?: Simple }[] = []
   let opened = 0
   for (let j = idx + 1; j < w.queue.length && redirects.length < openers.length; j++) {
     const cmd = w.queue[j]!
@@ -530,7 +536,7 @@ function inheritedWords(w: Walk, idx: number): string[] {
         opened--
         return
       }
-      redirects.push({ words: last ? redirectWords(w, j) : [], replaces: last && replacesStdin(cmd), copies: last && cmd.stdin === 'copy' })
+      redirects.push({ words: last ? redirectWords(w, j) : [], replaces: last && replacesStdin(cmd), copies: last && cmd.stdin === 'copy', cmd: last ? cmd : undefined })
     }
     if (!cmd.joined) for (let k = 0; k < cmd.op.length; k++) {
       if (cmd.op[k] === '(') opened++
@@ -549,7 +555,15 @@ function inheritedWords(w: Walk, idx: number): string[] {
     const redirect = redirects[k]
     words.push(...(redirect?.words ?? []))
     if (redirect?.replaces && !anySource) return words
-    if (redirect?.copies) anySource = true
+    if (anySource && source && !reopened) {
+      const opens = redirect?.cmd?.fds?.[source]
+      if (opens) return words
+      if (opens === false) source = undefined
+    }
+    if (redirect?.copies && !anySource) {
+      anySource = true
+      source = copied(redirect.cmd)
+    }
     // A pipe into a group is also the first command's own pipe, which its caller reads.
     if (opener.piped) {
       words.push(...(opener.j === idx ? [] : pipedWords(w, { cmd: w.queue[opener.j]!, idx: opener.j })), ...previousStage(w, opener.j))
@@ -625,13 +639,25 @@ function sshCommandOptions(w: Walk, s: Step): void {
   }
 }
 
+// `ssh -n` and `ssh -f` read /dev/null instead of stdin. Only options before the host count.
+function sshIgnoresStdin(s: Step): boolean {
+  for (let i = 1; i < s.argv.length; i++) {
+    const a = s.argv[i]!
+    if (s.dyn[i] || !/^-[A-Za-z0-9]/.test(a)) return false
+    const value = [...a.slice(1)].findIndex((c) => SSH_VALUE_OPTS.has(c))
+    if (/[nf]/.test(value === -1 ? a : a.slice(0, value + 1))) return true
+    if (value === a.length - 2) i++
+  }
+  return false
+}
+
 function markOpaque(w: Walk, s: Step): void {
   sshCommandOptions(w, s)
   if (s.u.clear || s.u.unset.has('PATH')) mark(w, 'a cleared PATH for an unmodeled command')
   const bare = s.argv[0] === s.name
   if (s.name === 'ssh') {
     // A literal remote command is still followed; the shell it leaves reading stdin runs these words.
-    const fed = toolWords(inheritedWords(w, s.idx).join(' '), { shells: true })
+    const fed = sshIgnoresStdin(s) ? [] : toolWords(inheritedWords(w, s.idx).join(' '), { shells: true })
     if (fed.length) w.local.push({ why: `ssh with ${fed.join(', ')} in the input of the group, loop or script around it`, tools: fed })
   }
   if (bare && s.name === 'ssh' && followSsh(w, s)) return

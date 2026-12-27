@@ -912,6 +912,8 @@ function tokenize(src, depth = 0) {
   let outputs = [];
   let stdin;
   let process2 = false;
+  let copyOf;
+  let fds = {};
   let words = [];
   let wdyn = [];
   let dyn = false;
@@ -947,6 +949,7 @@ function tokenize(src, depth = 0) {
     return !named;
   };
   const otherDescriptor = () => inWord && /^\d+$/.test(cur) && Number(cur) !== 0;
+  const ownFd = () => inWord && /^[1-9]$/.test(cur) ? cur : undefined;
   const endCmd = () => {
     endWord();
     cmds.push(...nested.map((c) => ({ ...c, op: "$(" })));
@@ -958,7 +961,9 @@ function tokenize(src, depth = 0) {
         ...fed ? { input } : {},
         ...outputs.length ? { outputs } : {},
         ...stdin ? { stdin } : {},
-        ...process2 ? { process: process2 } : {}
+        ...process2 ? { process: process2 } : {},
+        ...stdin === "copy" && copyOf ? { copyOf } : {},
+        ...Object.keys(fds).length ? { fds } : {}
       });
       sep = "";
     }
@@ -968,6 +973,8 @@ function tokenize(src, depth = 0) {
     outputs = [];
     stdin = undefined;
     process2 = false;
+    copyOf = undefined;
+    fds = {};
   };
   const sub = (inner) => {
     if (depth >= MAX_DEPTH) {
@@ -1155,11 +1162,17 @@ function tokenize(src, depth = 0) {
 `, i);
       i = nl === -1 ? src.length : nl;
     } else if (c === "<" && src.startsWith("<<<", i)) {
+      const fd = ownFd();
+      if (fd)
+        fds[fd] = true;
       if (!otherDescriptor() && redirectsStdin())
         stdin = "text";
       i += 3;
       input.push(discardWord());
     } else if (c === "<" && src.startsWith("<<", i)) {
+      const fd = ownFd();
+      if (fd)
+        fds[fd] = true;
       if (!otherDescriptor() && redirectsStdin())
         stdin = "text";
       i += 2;
@@ -1195,6 +1208,7 @@ function tokenize(src, depth = 0) {
       endCmd();
       i = end;
     } else if (c === ">" || c === "<" || c === "&" && src[i + 1] === ">") {
+      const fd = ownFd();
       const forStdin = redirectsStdin();
       const from = i;
       while (i < src.length && (src[i] === ">" || src[i] === "<" || src[i] === "&" || src[i] === "|"))
@@ -1206,17 +1220,14 @@ function tokenize(src, depth = 0) {
       const target = discardWord();
       if (op === "<" && src.startsWith("<(", start))
         process2 = true;
+      const raw = src.slice(start, i);
+      const name = raw.replace(/\\\n/g, "").replace(/["'\\]/g, "");
+      const kind = src.startsWith("<(", start) ? "process" : op === "<&" ? "copy" : /[$`*?[{]/.test(raw) || /^\/+(?:dev|proc)\/|(?:^|\/)(?:stdin|fd\/\d+)$/.test(name) && name !== "/dev/null" ? "other" : "file";
+      if (fd)
+        fds[fd] = op === "<" && (kind === "process" || kind === "file");
       if ((op === "<" || op === "<&" && target !== "0") && forStdin) {
-        const raw = src.slice(start, i);
-        const name = raw.replace(/\\\n/g, "").replace(/["'\\]/g, "");
-        if (src.startsWith("<(", start))
-          stdin = "process";
-        else if (op === "<&")
-          stdin = "copy";
-        else if (/[$`*?[{]/.test(raw) || /^\/+(?:dev|proc)\/|(?:^|\/)(?:stdin|fd\/\d+)$/.test(name) && name !== "/dev/null")
-          stdin = "other";
-        else
-          stdin = "file";
+        stdin = kind;
+        copyOf = /^[1-9]$/.test(target) ? target : undefined;
       }
       if (op.includes(">") && !(op.endsWith("&") && /^(?:\d+|-)$/.test(target)))
         outputs.push(target);
@@ -2223,6 +2234,8 @@ function inheritedWords(w, idx) {
   const piped = (cmd, op = cmd.op) => !cmd.joined && SINGLE_PIPE.test(op) && !/\([^|]*$/.test(op);
   const opensGroup = (cmd) => groupWords(cmd).some((a) => OPENERS.has(a));
   let anySource = own.stdin === "copy";
+  const copied = (cmd) => cmd?.copyOf && cmd.fds?.[cmd.copyOf] === undefined ? cmd.copyOf : undefined;
+  let source = copied(own);
   if (piped(own) && !opensGroup(own) && !anySource)
     return previousStage(w, idx);
   const script = own.script ?? "";
@@ -2233,6 +2246,7 @@ function inheritedWords(w, idx) {
   const execs = [[]];
   const closed = [];
   let loopWords;
+  let reopened = false;
   const ownGroup = CLOSERS.has(own.argv[0] ?? "");
   for (let j = idx;j >= 0 && !loopWords; j--) {
     const cmd = w.queue[j];
@@ -2240,6 +2254,8 @@ function inheritedWords(w, idx) {
       continue;
     if (!inside(cmd))
       break;
+    if (cmd.argv.includes("exec"))
+      reopened = true;
     if (j !== idx && cmd.argv.at(-1) === "exec" && groupWords(cmd).length === cmd.argv.length - 1 && (!piped(cmd) || opensGroup(cmd)) && !forked(j) && !(cmd.script ?? "").slice(script.length).includes("s")) {
       (closed.at(-1)?.words ?? execs.at(-1)).push(...redirectWords(w, j));
     }
@@ -2287,7 +2303,7 @@ function inheritedWords(w, idx) {
         opened--;
         return;
       }
-      redirects.push({ words: last ? redirectWords(w, j) : [], replaces: last && replacesStdin(cmd), copies: last && cmd.stdin === "copy" });
+      redirects.push({ words: last ? redirectWords(w, j) : [], replaces: last && replacesStdin(cmd), copies: last && cmd.stdin === "copy", cmd: last ? cmd : undefined });
     };
     if (!cmd.joined)
       for (let k = 0;k < cmd.op.length; k++) {
@@ -2311,8 +2327,17 @@ function inheritedWords(w, idx) {
     words.push(...redirect?.words ?? []);
     if (redirect?.replaces && !anySource)
       return words;
-    if (redirect?.copies)
+    if (anySource && source && !reopened) {
+      const opens = redirect?.cmd?.fds?.[source];
+      if (opens)
+        return words;
+      if (opens === false)
+        source = undefined;
+    }
+    if (redirect?.copies && !anySource) {
       anySource = true;
+      source = copied(redirect.cmd);
+    }
     if (opener.piped) {
       words.push(...opener.j === idx ? [] : pipedWords(w, { cmd: w.queue[opener.j], idx: opener.j }), ...previousStage(w, opener.j));
       if (!anySource)
@@ -2386,13 +2411,26 @@ function sshCommandOptions(w, s) {
     }
   }
 }
+function sshIgnoresStdin(s) {
+  for (let i = 1;i < s.argv.length; i++) {
+    const a = s.argv[i];
+    if (s.dyn[i] || !/^-[A-Za-z0-9]/.test(a))
+      return false;
+    const value = [...a.slice(1)].findIndex((c) => SSH_VALUE_OPTS.has(c));
+    if (/[nf]/.test(value === -1 ? a : a.slice(0, value + 1)))
+      return true;
+    if (value === a.length - 2)
+      i++;
+  }
+  return false;
+}
 function markOpaque(w, s) {
   sshCommandOptions(w, s);
   if (s.u.clear || s.u.unset.has("PATH"))
     mark(w, "a cleared PATH for an unmodeled command");
   const bare = s.argv[0] === s.name;
   if (s.name === "ssh") {
-    const fed = toolWords(inheritedWords(w, s.idx).join(" "), { shells: true });
+    const fed = sshIgnoresStdin(s) ? [] : toolWords(inheritedWords(w, s.idx).join(" "), { shells: true });
     if (fed.length)
       w.local.push({ why: `ssh with ${fed.join(", ")} in the input of the group, loop or script around it`, tools: fed });
   }
