@@ -60,6 +60,8 @@ starts the value or follows `;`) or that appears next to a `HostName`, `User` or
 not read. Literal input given to an enclosing group, loop or script (`{ ssh host; } <<< '...'`,
 `echo '...' | bash -c 'ssh host'`) or set by an earlier `exec <<<` counts as input of the ssh inside it, also when
 the command only might read it. The same holds for the other commands that can run their input (`xargs`, `at`, `php`).
+An interpreter with a script or an inline program counts too (`node x.js`), because the script may read stdin. The
+exceptions are `ssh -n`, `ssh -f`, `ssh -o StdinNull=yes` and a plain `awk 'program' file`.
 `<&3` counts the input of every group around it, because the guard does not track which one opened descriptor 3.
 Not followed: input saved on another descriptor before stdin is replaced (`3<&0 </dev/null`) and then read back through
 a descriptor path (`</dev/fd/3`), `exec <&3`, a substitution, or a nested `bash -c` or `eval` script.

@@ -625,26 +625,51 @@ function sshCommandOptions(w: Walk, s: Step): void {
   }
 }
 
-// `ssh -n`, `ssh -f` and `ssh -o StdinNull=yes` read /dev/null instead of stdin. Only options before the host count, and
-// ssh keeps the first `StdinNull`.
+// `ssh -n`, `ssh -f` and `ssh -o StdinNull=yes` read /dev/null instead of stdin. ssh takes options before and after the
+// host, up to the command or `--`, and keeps the first `StdinNull`.
 function sshIgnoresStdin(s: Step): boolean {
+  let host = false
   let configured = false
   for (let i = 1; i < s.argv.length; i++) {
     const a = s.argv[i]!
-    if (s.dyn[i] || !/^-[A-Za-z0-9]/.test(a)) return false
+    if (s.dyn[i]) return false
+    if (!a.startsWith('-')) {
+      if (host) return false
+      host = true
+      continue
+    }
     const letters = [...a.slice(1)]
     const end = letters.findIndex((c) => c === 'n' || c === 'f' || !SSH_FLAG_OPTS.has(c))
     if (end === -1) continue
     if (letters[end] === 'n' || letters[end] === 'f') return true
     if (!SSH_VALUE_OPTS.has(letters[end]!)) return false
-    const joined = end < letters.length - 1
-    const value = joined ? letters.slice(end + 1).join('') : s.argv[++i] ?? ''
-    if (letters[end] === 'o' && !configured && /^\s*stdinnull\b/i.test(value)) {
-      if (!s.dyn[i] && /^\s*stdinnull(?:\s*=\s*|\s+)(?:yes|true)\s*$/i.test(value)) return true
-      configured = true
-    }
+    const value = end < letters.length - 1 ? letters.slice(end + 1).join('') : s.argv[++i] ?? ''
+    if (letters[end] !== 'o' || configured) continue
+    if (!s.dyn[i] && /^\s*stdinnull(?:\s*=\s*|\s+)(["']?)(?:yes|true)\1\s*$/i.test(value)) return true
+    // Any other spelling, or a value from a variable, may be the `no` that comes first.
+    configured = s.dyn[i] === true || /stdinnull/i.test(value)
   }
   return false
+}
+
+// `awk 'program' file` reads the file instead of stdin. Only a literal program that names no other input and runs no
+// command counts, after `-F` and `-v` options only.
+function awkIgnoresStdin(s: Step): boolean {
+  if (!/^[gm]?awk$/.test(s.name) || s.dyn.some(Boolean)) return false
+  let i = 1
+  for (; i < s.argv.length && s.argv[i]!.startsWith('-'); i++) {
+    const a = s.argv[i]!
+    if (a === '--') {
+      i++
+      break
+    }
+    if (a === '-F' || a === '-v') i++
+    else if (!/^-[Fv]/.test(a)) return false
+  }
+  if (/getline|system|[|@"]-|\|&?\s*"|\/(?:dev|proc)\/|ARG[CV]/.test(s.argv[i] ?? '')) return false
+  // A bare number may be the descriptor of `3<<< text`, which the lexer leaves as a word.
+  const files = s.argv.slice(i + 1).filter((a) => a && !/^(?:\d+$|[A-Za-z_]\w*=)/.test(a))
+  return files.length > 0 && files.every((a) => a !== '-' && (a === '/dev/null' || !/(?:^|\/)(?:dev|proc)\//.test(a)))
 }
 
 function markOpaque(w: Walk, s: Step): void {
@@ -673,7 +698,7 @@ function markOpaque(w: Walk, s: Step): void {
     return bare && s.name === 'sed' && sedFiles?.has(i + 1) && isDataWord(a) ? '' : a
   })
   if (!PLAIN_WORD.test(s.argv[0]!)) words.push(s.argv[0]!)
-  const input = s.name === 'sed' && sedFiles !== null ? [] : [...(s.cmd.input ?? []), ...(executor ? pipedWords(w, s) : []), ...(executor && s.name !== 'ssh' ? inheritedWords(w, s.idx) : [])]
+  const input = s.name === 'sed' && sedFiles !== null ? [] : [...(s.cmd.input ?? []), ...(executor ? pipedWords(w, s) : []), ...(executor && s.name !== 'ssh' && !awkIgnoresStdin(s) ? inheritedWords(w, s.idx) : [])]
   const tools = toolWords([...words, ...input].join(' '), { shells: true })
   if (tools.length) w.local.push({ why: `${s.name} with ${tools.join(', ')} among its words`, tools })
 }

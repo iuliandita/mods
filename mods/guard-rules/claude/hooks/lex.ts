@@ -341,7 +341,7 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
       const raw = src.slice(start, i)
       const name = raw.replace(/\\\n/g, '').replace(/["'\\]/g, '')
       // `<&0` (also `<&00` or `<&$'0'`) changes nothing, and `0>&3` is `<&3`.
-      if ((op === '<' || ((op === '<&' || (op === '>&' && zero)) && !/^\$?0+$/.test(name))) && forStdin) {
+      if ((op === '<' || ((op === '<&' || (op === '>&' && zero)) && !/^(?:\$(?=['"]))?['"\\]*0['"\\0]*$/.test(raw.replace(/\\\n/g, '')))) && forStdin) {
         if (src.startsWith('<(', start)) stdin = 'process'
         else if (op.endsWith('&')) stdin = 'copy'
         else if (/[$`*?[{]/.test(raw) || (/^\/+(?:dev|proc)\/|(?:^|\/)(?:stdin|fd\/\d+)$/.test(name) && name !== '/dev/null')) stdin = 'other'

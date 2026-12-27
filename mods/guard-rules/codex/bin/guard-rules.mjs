@@ -1047,7 +1047,7 @@ function tokenize(src, depth = 0) {
         process2 = true;
       const raw = src.slice(start, i);
       const name = raw.replace(/\\\n/g, "").replace(/["'\\]/g, "");
-      if ((op === "<" || (op === "<&" || op === ">&" && zero) && !/^\$?0+$/.test(name)) && forStdin) {
+      if ((op === "<" || (op === "<&" || op === ">&" && zero) && !/^(?:\$(?=['"]))?['"\\]*0['"\\0]*$/.test(raw.replace(/\\\n/g, ""))) && forStdin) {
         if (src.startsWith("<(", start))
           stdin = "process";
         else if (op.endsWith("&"))
@@ -2226,11 +2226,18 @@ function sshCommandOptions(w, s) {
   }
 }
 function sshIgnoresStdin(s) {
+  let host = false;
   let configured = false;
   for (let i = 1;i < s.argv.length; i++) {
     const a = s.argv[i];
-    if (s.dyn[i] || !/^-[A-Za-z0-9]/.test(a))
+    if (s.dyn[i])
       return false;
+    if (!a.startsWith("-")) {
+      if (host)
+        return false;
+      host = true;
+      continue;
+    }
     const letters = [...a.slice(1)];
     const end = letters.findIndex((c) => c === "n" || c === "f" || !SSH_FLAG_OPTS.has(c));
     if (end === -1)
@@ -2239,15 +2246,34 @@ function sshIgnoresStdin(s) {
       return true;
     if (!SSH_VALUE_OPTS.has(letters[end]))
       return false;
-    const joined = end < letters.length - 1;
-    const value = joined ? letters.slice(end + 1).join("") : s.argv[++i] ?? "";
-    if (letters[end] === "o" && !configured && /^\s*stdinnull\b/i.test(value)) {
-      if (!s.dyn[i] && /^\s*stdinnull(?:\s*=\s*|\s+)(?:yes|true)\s*$/i.test(value))
-        return true;
-      configured = true;
-    }
+    const value = end < letters.length - 1 ? letters.slice(end + 1).join("") : s.argv[++i] ?? "";
+    if (letters[end] !== "o" || configured)
+      continue;
+    if (!s.dyn[i] && /^\s*stdinnull(?:\s*=\s*|\s+)(["']?)(?:yes|true)\1\s*$/i.test(value))
+      return true;
+    configured = s.dyn[i] === true || /stdinnull/i.test(value);
   }
   return false;
+}
+function awkIgnoresStdin(s) {
+  if (!/^[gm]?awk$/.test(s.name) || s.dyn.some(Boolean))
+    return false;
+  let i = 1;
+  for (;i < s.argv.length && s.argv[i].startsWith("-"); i++) {
+    const a = s.argv[i];
+    if (a === "--") {
+      i++;
+      break;
+    }
+    if (a === "-F" || a === "-v")
+      i++;
+    else if (!/^-[Fv]/.test(a))
+      return false;
+  }
+  if (/getline|system|[|@"]-|\|&?\s*"|\/(?:dev|proc)\/|ARG[CV]/.test(s.argv[i] ?? ""))
+    return false;
+  const files = s.argv.slice(i + 1).filter((a) => a && !/^(?:\d+$|[A-Za-z_]\w*=)/.test(a));
+  return files.length > 0 && files.every((a) => a !== "-" && (a === "/dev/null" || !/(?:^|\/)(?:dev|proc)\//.test(a)));
 }
 function markOpaque(w, s) {
   sshCommandOptions(w, s);
@@ -2280,7 +2306,7 @@ function markOpaque(w, s) {
   });
   if (!PLAIN_WORD.test(s.argv[0]))
     words.push(s.argv[0]);
-  const input = s.name === "sed" && sedFiles !== null ? [] : [...s.cmd.input ?? [], ...executor ? pipedWords(w, s) : [], ...executor && s.name !== "ssh" ? inheritedWords(w, s.idx) : []];
+  const input = s.name === "sed" && sedFiles !== null ? [] : [...s.cmd.input ?? [], ...executor ? pipedWords(w, s) : [], ...executor && s.name !== "ssh" && !awkIgnoresStdin(s) ? inheritedWords(w, s.idx) : []];
   const tools = toolWords([...words, ...input].join(" "), { shells: true });
   if (tools.length)
     w.local.push({ why: `${s.name} with ${tools.join(", ")} among its words`, tools });
