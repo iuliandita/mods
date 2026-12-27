@@ -66,7 +66,9 @@ export const register: Register = (on, options) => {
   }).catch(() => ({ text: 'guard-context: the command failed, nothing was changed. Check the debug log.' }))
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const verdict = await judge($, e.command, cfg)
-    const denied = verdict.enforced.filter((v) => cfg.unparsed !== 'ask' || v.rule !== 'unparsed')
+    // The host does not ask anyone about a call another plugin makes, so only the model's calls are left to `ask`.
+    const asks = cfg.unparsed === 'ask' && next.origin.tier === 'core'
+    const denied = verdict.enforced.filter((v) => !asks || v.rule !== 'unparsed')
     if (denied.length) return { deny: formatDeny(denied) }
     if (verdict.dry.length) {
       const text = formatDry(verdict.dry)
