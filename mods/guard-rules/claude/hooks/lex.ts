@@ -12,8 +12,6 @@ import { liftAssigns } from './words'
 // substitution or another descriptor (`copy`), or `other`, which may still be the stdin of the command around it
 // (`< /dev/stdin`, `< "$f"`). `process` marks a process substitution as input of any descriptor; its commands are
 // queued as `$(` before the command.
-// `copyOf` is the descriptor that `<&3` copies. `fds` tells for each other descriptor that is redirected whether its
-// last redirect opens a source of its own (`3<<< text`, `3< file`) rather than one that depends on the shell around it.
 // `input` holds the heredoc and here-string bodies the command reads; `outputs` the files it redirects output to.
 export type Simple = {
   argv: string[]
@@ -33,8 +31,6 @@ export type Simple = {
   script?: string
   stdin?: 'text' | 'file' | 'process' | 'copy' | 'other'
   process?: boolean
-  copyOf?: string
-  fds?: Record<string, boolean>
 }
 
 export const MAX_DEPTH = 4
@@ -55,8 +51,6 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
   let outputs: string[] = []
   let stdin: Simple['stdin']
   let process = false
-  let copyOf: string | undefined
-  let fds: Record<string, boolean> = {}
   let words: string[] = []
   let wdyn: boolean[] = []
   // `dyn`: the word so far has an expansion; `plain`: its unquoted characters.
@@ -96,9 +90,6 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
   }
   // The number of `3<<< text` stays a word, so that the text is still read as the input of a command.
   const otherDescriptor = (): boolean => inWord && /^\d+$/.test(cur) && Number(cur) !== 0
-  // `03<` is descriptor 3. Bash gives out descriptors from 10 up by itself (`{name}<`), so those stay uncertain.
-  const fdName = (word: string): string | undefined => /^0*([1-9])$/.exec(word)?.[1]
-  const ownFd = (): string | undefined => (inWord ? fdName(cur) : undefined)
   // Substitutions run before the command that contains them.
   const endCmd = () => {
     endWord()
@@ -106,15 +97,13 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
     nested = []
     // Input without a command word belongs to the group that just closed: `( ... ) <<< text`.
     const fed = input.length > 0 || pending.some((hd) => hd.owner === input)
-    if (words.length || outputs.length || ((fed || stdin || process || Object.keys(fds).length) && sep.endsWith(')'))) {
+    if (words.length || outputs.length || ((fed || stdin || process) && sep.endsWith(')'))) {
       cmds.push({
         ...toSimple(words, wdyn, sep),
         ...(fed ? { input } : {}),
         ...(outputs.length ? { outputs } : {}),
         ...(stdin ? { stdin } : {}),
         ...(process ? { process } : {}),
-        ...(stdin === 'copy' && copyOf ? { copyOf } : {}),
-        ...(Object.keys(fds).length ? { fds } : {}),
       })
       sep = ''
     }
@@ -124,8 +113,6 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
     outputs = []
     stdin = undefined
     process = false
-    copyOf = undefined
-    fds = {}
   }
   const sub = (inner: string) => {
     if (depth >= MAX_DEPTH) {
@@ -306,14 +293,10 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
       const nl = src.indexOf('\n', i)
       i = nl === -1 ? src.length : nl
     } else if (c === '<' && src.startsWith('<<<', i)) {
-      const fd = ownFd()
-      if (fd) fds[fd] = true
       if (!otherDescriptor() && redirectsStdin()) stdin = 'text'
       i += 3
       input.push(discardWord())
     } else if (c === '<' && src.startsWith('<<', i)) {
-      const fd = ownFd()
-      if (fd) fds[fd] = true
       if (!otherDescriptor() && redirectsStdin()) stdin = 'text'
       i += 2
       const strip = src[i] === '-'
@@ -346,7 +329,6 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
       endCmd()
       i = end
     } else if (c === '>' || c === '<' || (c === '&' && src[i + 1] === '>')) {
-      const fd = ownFd()
       const zero = inWord && /^0+$/.test(cur)
       const forStdin = redirectsStdin()
       const from = i
@@ -358,15 +340,12 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
       if (op === '<' && src.startsWith('<(', start)) process = true
       const raw = src.slice(start, i)
       const name = raw.replace(/\\\n/g, '').replace(/["'\\]/g, '')
-      const kind = src.startsWith('<(', start) ? 'process'
-        : op.endsWith('&') ? 'copy'
-          : /[$`*?[{]/.test(raw) || (/^\/+(?:dev|proc)\/|(?:^|\/)(?:stdin|fd\/\d+)$/.test(name) && name !== '/dev/null') ? 'other'
-            : 'file'
-      if (fd) fds[fd] = op === '<' && (kind === 'process' || kind === 'file')
       // `<&0` changes nothing, and `0>&3` is `<&3`.
-      if ((op === '<' || ((op === '<&' || (op === '>&' && zero)) && !/^0+$/.test(target))) && forStdin) {
-        stdin = kind
-        copyOf = fdName(target)
+      if ((op === '<' || ((op === '<&' || (op === '>&' && zero)) && name !== '0')) && forStdin) {
+        if (src.startsWith('<(', start)) stdin = 'process'
+        else if (op.endsWith('&')) stdin = 'copy'
+        else if (/[$`*?[{]/.test(raw) || (/^\/+(?:dev|proc)\/|(?:^|\/)(?:stdin|fd\/\d+)$/.test(name) && name !== '/dev/null')) stdin = 'other'
+        else stdin = 'file'
       }
       // `>&2` and `2>&1` duplicate a descriptor rather than open a file.
       if (op.includes('>') && !(op.endsWith('&') && /^(?:\d+|-)$/.test(target))) outputs.push(target)
