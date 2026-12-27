@@ -81,7 +81,7 @@ def model() -> Iterator[tuple[str, list[dict]]]:
     server.server_close()
 
 
-def run_claude(tmp_path: Path, mode: str, permission_mode: str | None, env: dict[str, str]) -> None:
+def run_claude(tmp_path: Path, url: str, mode: str, permission_mode: str | None, *, plugin_call: bool = False) -> None:
     if shutil.which('claude') is None:
         if os.environ.get('MODS_REQUIRE_CLAUDE'):
             pytest.fail('the claude CLI is required but not installed')
@@ -107,9 +107,12 @@ def run_claude(tmp_path: Path, mode: str, permission_mode: str | None, env: dict
         command.extend(['--permission-mode', permission_mode])
     run = subprocess.run(
         command, cwd=tmp_path, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
+        # Nothing else from the environment: no credentials reach the test, and all requests go to the stand-in.
         env={
-            **os.environ, 'CLAUDE_CONFIG_DIR': str(tmp_path / 'config'),
-            'DECISION_FILE': str(tmp_path / 'decision.json'), 'RESULT_FILE': str(tmp_path / 'result.json'), **env,
+            'PATH': os.environ['PATH'], 'HOME': str(tmp_path), 'CLAUDE_CONFIG_DIR': str(tmp_path / 'config'),
+            'ANTHROPIC_BASE_URL': url, 'ANTHROPIC_API_KEY': 'test', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1',
+            'DECISION_FILE': str(tmp_path / 'decision.json'), 'RESULT_FILE': str(tmp_path / 'result.json'),
+            **({'PLUGIN_CALL': '1'} if plugin_call else {}),
         },
     )
     assert run.returncode == 0, run.stdout + run.stderr
@@ -120,8 +123,10 @@ def run_claude(tmp_path: Path, mode: str, permission_mode: str | None, env: dict
     ('mode', 'permission_mode'),
     [('on', None), ('dry', None), ('off', None)] + [('ask', mode) for mode in PERMISSION_MODES],
 )
-def test_unparsed_call_made_by_a_plugin(tmp_path: Path, mode: str, permission_mode: str | None) -> None:
-    run_claude(tmp_path, mode, permission_mode, {'PLUGIN_CALL': '1'})
+def test_unparsed_call_made_by_a_plugin(
+    tmp_path: Path, model: tuple[str, list[dict]], mode: str, permission_mode: str | None,
+) -> None:
+    run_claude(tmp_path, model[0], mode, permission_mode, plugin_call=True)
     result = json.loads((tmp_path / 'result.json').read_text())
     if mode in ('on', 'ask'):
         # The host asks nobody about a plugin's own call, so `ask` denies it before the permission check.
@@ -137,7 +142,7 @@ def test_unparsed_call_made_by_the_model_asks(
     tmp_path: Path, model: tuple[str, list[dict]], permission_mode: str | None,
 ) -> None:
     url, results = model
-    run_claude(tmp_path, 'ask', permission_mode, {'ANTHROPIC_BASE_URL': url, 'ANTHROPIC_API_KEY': 'test'})
+    run_claude(tmp_path, url, 'ask', permission_mode)
     assert 'guard-rules: unparsed:' in json.loads((tmp_path / 'decision.json').read_text())['ask']
     # Nobody can answer under `-p`, so the request denies.
     assert len(results) == 1, results
