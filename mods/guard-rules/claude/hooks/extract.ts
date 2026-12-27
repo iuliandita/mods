@@ -423,9 +423,17 @@ function nextOp(w: Walk, idx: number): string {
   return w.queue[k]?.op ?? ''
 }
 
+// The literal words of the input redirects of the command at `idx`, on any descriptor.
+function redirectWords(w: Walk, idx: number): string[] {
+  const cmd = w.queue[idx]!
+  const words = [...(cmd.input ?? [])]
+  if (cmd.process) for (let k = idx - 1; w.queue[k]?.op === '$('; k--) words.push(...outputWords(w.queue[k]!))
+  return words
+}
+
 // A redirect that certainly replaces the stdin of the groups around the command.
 function replacesStdin(cmd: Simple): boolean {
-  return cmd.stdin !== undefined && cmd.stdin !== 'other'
+  return cmd.stdin === 'text' || cmd.stdin === 'file' || cmd.stdin === 'process'
 }
 
 // What a pipeline stage may pass on from the stdin of the stages before it.
@@ -456,7 +464,9 @@ function inheritedWords(w: Walk, idx: number): string[] {
   // A pipe before `| ( {` feeds the outermost of the groups that open there, or the command when none does.
   const piped = (cmd: Simple, op = cmd.op) => !cmd.joined && SINGLE_PIPE.test(op) && !/\([^|]*$/.test(op)
   const opensGroup = (cmd: Simple) => groupWords(cmd).some((a) => OPENERS.has(a))
-  if (piped(own) && !opensGroup(own)) return previousStage(w, idx)
+  // `<&3` may read what any group around it opened, not only the closest source of stdin.
+  let anySource = own.stdin === 'copy'
+  if (piped(own) && !opensGroup(own) && !anySource) return previousStage(w, idx)
 
   const script = own.script ?? ''
   const inside = (cmd: Simple) => (cmd.script ?? '').startsWith(script)
@@ -477,8 +487,8 @@ function inheritedWords(w: Walk, idx: number): string[] {
     const cmd = w.queue[j]!
     if ((j !== idx || own.again) && skip(cmd)) continue
     if (!inside(cmd)) break
-    if (j !== idx && cmd.argv.at(-1) === 'exec' && groupWords(cmd).length === cmd.argv.length - 1 && cmd.input && (!piped(cmd) || opensGroup(cmd)) && !forked(j) && !(cmd.script ?? '').slice(script.length).includes('s')) {
-      (closed.at(-1)?.words ?? execs.at(-1)!).push(...cmd.input)
+    if (j !== idx && cmd.argv.at(-1) === 'exec' && groupWords(cmd).length === cmd.argv.length - 1 && (!piped(cmd) || opensGroup(cmd)) && !forked(j) && !(cmd.script ?? '').slice(script.length).includes('s')) {
+      (closed.at(-1)?.words ?? execs.at(-1)!).push(...redirectWords(w, j))
     }
     const opens = (fromPipe: boolean): boolean => {
       const group = closed.pop()
@@ -509,7 +519,7 @@ function inheritedWords(w: Walk, idx: number): string[] {
 
   // What the end of each enclosing group redirects: a heredoc, a here-string, `< file` or `< <(...)`. Text on another
   // descriptor (`3<<< text`) counts, but does not replace the stdin of the groups further out.
-  const redirects: { words: string[]; replaces: boolean }[] = []
+  const redirects: { words: string[]; replaces: boolean; copies: boolean }[] = []
   let opened = 0
   for (let j = idx + 1; j < w.queue.length && redirects.length < openers.length; j++) {
     const cmd = w.queue[j]!
@@ -520,9 +530,7 @@ function inheritedWords(w: Walk, idx: number): string[] {
         opened--
         return
       }
-      const words = last ? [...(cmd.input ?? [])] : []
-      if (last && cmd.stdin === 'process') for (let k = j - 1; k > idx && w.queue[k]!.op === '$('; k--) words.push(...outputWords(w.queue[k]!))
-      redirects.push({ words, replaces: last && replacesStdin(cmd) })
+      redirects.push({ words: last ? redirectWords(w, j) : [], replaces: last && replacesStdin(cmd), copies: last && cmd.stdin === 'copy' })
     }
     if (!cmd.joined) for (let k = 0; k < cmd.op.length; k++) {
       if (cmd.op[k] === '(') opened++
@@ -540,9 +548,13 @@ function inheritedWords(w: Walk, idx: number): string[] {
     words.push(...execs[k]!)
     const redirect = redirects[k]
     words.push(...(redirect?.words ?? []))
-    if (redirect?.replaces) return words
+    if (redirect?.replaces && !anySource) return words
+    if (redirect?.copies) anySource = true
     // A pipe into a group is also the first command's own pipe, which its caller reads.
-    if (opener.piped) return [...words, ...(opener.j === idx ? [] : pipedWords(w, { cmd: w.queue[opener.j]!, idx: opener.j })), ...previousStage(w, opener.j)]
+    if (opener.piped) {
+      words.push(...(opener.j === idx ? [] : pipedWords(w, { cmd: w.queue[opener.j]!, idx: opener.j })), ...previousStage(w, opener.j))
+      if (!anySource) return words
+    }
   }
   return [...words, ...execs.at(-1)!, ...(own.fed ?? [])]
 }
