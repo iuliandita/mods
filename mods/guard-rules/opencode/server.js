@@ -2432,10 +2432,10 @@ function awkIgnoresStdin(s) {
     else if (!/^-[Fv]/.test(a))
       return false;
   }
-  if (/getline|system|[|@"]-|\|&?\s*"|\/(?:dev|proc)\/|ARG[CV]/.test(s.argv[i] ?? ""))
+  if (/[|@]|getline|system|SYMTAB|FUNCTAB|ARG[CV]|\/(?:dev|proc)\//.test(s.argv[i] ?? ""))
     return false;
-  const files = s.argv.slice(i + 1).filter((a) => a && !/^(?:\d+$|[A-Za-z_]\w*=)/.test(a));
-  return files.length > 0 && files.every((a) => a !== "-" && (a === "/dev/null" || !/(?:^|\/)(?:dev|proc)\//.test(a)));
+  const files = s.argv.slice(i + 1);
+  return files.length > 0 && files.every((a) => /^[\w./~][\w./~+-]*$/.test(a) && !/^\d+$/.test(a) && (a === "/dev/null" || !/(?:^|\/)(?:dev|proc|fd|stdin)(?:\/|$)/.test(a)));
 }
 function markOpaque(w, s) {
   sshCommandOptions(w, s);

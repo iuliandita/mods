@@ -666,10 +666,12 @@ function awkIgnoresStdin(s: Step): boolean {
     if (a === '-F' || a === '-v') i++
     else if (!/^-[Fv]/.test(a)) return false
   }
-  if (/getline|system|[|@"]-|\|&?\s*"|\/(?:dev|proc)\/|ARG[CV]/.test(s.argv[i] ?? '')) return false
-  // A bare number may be the descriptor of `3<<< text`, which the lexer leaves as a word.
-  const files = s.argv.slice(i + 1).filter((a) => a && !/^(?:\d+$|[A-Za-z_]\w*=)/.test(a))
-  return files.length > 0 && files.every((a) => a !== '-' && (a === '/dev/null' || !/(?:^|\/)(?:dev|proc)\//.test(a)))
+  // No pipe, function, special variable or special file that could read stdin or start a command.
+  if (/[|@]|getline|system|SYMTAB|FUNCTAB|ARG[CV]|\/(?:dev|proc)\//.test(s.argv[i] ?? '')) return false
+  // Every operand must be a plain file name. A bare number may be the descriptor of `3<<< text`, which the lexer leaves
+  // as a word, and so is `{name}`; `x=1` is an assignment.
+  const files = s.argv.slice(i + 1)
+  return files.length > 0 && files.every((a) => /^[\w./~][\w./~+-]*$/.test(a) && !/^\d+$/.test(a) && (a === '/dev/null' || !/(?:^|\/)(?:dev|proc|fd|stdin)(?:\/|$)/.test(a)))
 }
 
 function markOpaque(w: Walk, s: Step): void {
