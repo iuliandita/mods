@@ -7,7 +7,8 @@ import { liftAssigns } from './words'
 // `dyn[i]` marks a word of `argv` that is not literal: built from a variable or substitution, or an unquoted glob or brace.
 // `fed` holds the words a wrapper (`bash -c`, `eval`) passes on as stdin to the commands of its script, and `joined`
 // marks a script's first command, which repeats the wrapper's `op`.
-// `shell` identifies the shell process a wrapper script runs in; it extends the one of the shell that started it.
+// `script` is the path of wrapper scripts a command came from: `e` for `eval`, which runs in the same shell, else `s`.
+// `stdin` marks a stdin redirect from a literal file or from a process substitution, queued as a `$(` before the command.
 // `input` holds the heredoc and here-string bodies the command reads; `outputs` the files it redirects output to.
 export type Simple = {
   argv: string[]
@@ -24,7 +25,8 @@ export type Simple = {
   again?: boolean
   fed?: string[]
   joined?: boolean
-  shell?: string
+  script?: string
+  stdin?: 'file' | 'process'
 }
 
 export const MAX_DEPTH = 4
@@ -43,6 +45,7 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
   const opaque: string[] = []
   let input: string[] = []
   let outputs: string[] = []
+  let stdin: Simple['stdin']
   let words: string[] = []
   let wdyn: boolean[] = []
   // `dyn`: the word so far has an expansion; `plain`: its unquoted characters.
@@ -73,11 +76,12 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
     nested = []
     // Input without a command word belongs to the group that just closed: `( ... ) <<< text`.
     const fed = input.length > 0 || pending.some((hd) => hd.owner === input)
-    if (words.length || outputs.length || (fed && sep.endsWith(')'))) {
+    if (words.length || outputs.length || ((fed || stdin) && sep.endsWith(')'))) {
       cmds.push({
         ...toSimple(words, wdyn, sep),
         ...(fed ? { input } : {}),
         ...(outputs.length ? { outputs } : {}),
+        ...(stdin ? { stdin } : {}),
       })
       sep = ''
     }
@@ -85,6 +89,7 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
     wdyn = []
     input = []
     outputs = []
+    stdin = undefined
   }
   const sub = (inner: string) => {
     if (depth >= MAX_DEPTH) {
@@ -299,7 +304,9 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
       endCmd()
       i = end
     } else if (c === '>' || c === '<' || (c === '&' && src[i + 1] === '>')) {
+      let fd = ''
       if (inWord && /^\d+$/.test(cur)) {
+        fd = cur
         cur = ''
         inWord = false
         dyn = false
@@ -310,7 +317,15 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
       const from = i
       while (i < src.length && (src[i] === '>' || src[i] === '<' || src[i] === '&' || src[i] === '|')) i++
       const op = src.slice(from, i)
+      while (isSpace(src[i] ?? '')) i++
+      const process = src.startsWith('<(', i)
       const target = discardWord()
+      // `< /dev/stdin` and a name built from a variable may still be the stdin of the command around it.
+      if (op === '<' && (fd === '' || fd === '0')) {
+        if (process) stdin = 'process'
+        else if (target === '/dev/null' || /^(?!\/dev\/|\/proc\/)[\w@%+=:,.\/~-]+$/.test(target)) stdin = 'file'
+        else stdin = undefined
+      }
       // `>&2` and `2>&1` duplicate a descriptor rather than open a file.
       if (op.includes('>') && !(op.endsWith('&') && /^(?:\d+|-)$/.test(target))) outputs.push(target)
     } else if (SEPARATORS.has(c)) {
