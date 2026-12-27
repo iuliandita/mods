@@ -133,7 +133,7 @@ those inherited modes, `dry` (the default) caps denial at reporting, and `off` r
 checks, lookup failures and invalid configuration still apply. A git write after an unresolved directory
 change (`cd "$X" && git push`, `env -C "$X" git push`, or `git -C "$X" push`) uses the strictest active git-side mode as a lookup finding, even with
 `modeUnparsed=off`. On Claude Code, `ask` requests permission for enforced parser findings only;
-parsed checks and failures still deny. Unanswered requests deny, including in the checked headless
+parsed checks, failures and unparsed calls made by another plugin still deny. Unanswered requests deny, including in the checked headless
 bypass mode. Codex and OpenCode treat `ask` as `on` and warn once. See the [mode controls](../README.md#quiet-a-rule)
 for the tested permission modes and approval limits.
 Known false positives: a dynamic
