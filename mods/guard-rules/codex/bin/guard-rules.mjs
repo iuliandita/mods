@@ -774,7 +774,7 @@ function tokenize(src, depth = 0) {
     cmds.push(...nested.map((c) => ({ ...c, op: "$(" })));
     nested = [];
     const fed = input.length > 0 || pending.some((hd) => hd.owner === input);
-    if (words.length || outputs.length || fed) {
+    if (words.length || outputs.length || fed && sep.endsWith(")")) {
       cmds.push({
         ...toSimple(words, wdyn, sep),
         ...fed ? { input } : {},
@@ -1868,7 +1868,8 @@ function inlineScript(w, s) {
   const outer = u.assigns;
   const drop = { unset: [...u.unset], clear: u.clear || resetsInfraEnv(s), chdir: u.chdir, loaded: u.loaded };
   const fed = stdinWords(w, s);
-  w.queue.splice(s.idx + 1, 0, ...inner.cmds.map((c) => ({ ...c, op: c.op === "" ? s.cmd.op : c.op, ...c.op === "" ? { joined: true } : {}, ...fed.length ? { fed } : {}, ...c.argv.length ? { assigns: { ...outer, ...c.assigns }, ...drop } : {} })));
+  const shell = name === "eval" ? s.cmd.shell : `${s.cmd.shell ?? ""}${s.idx}/`;
+  w.queue.splice(s.idx + 1, 0, ...inner.cmds.map((c) => ({ ...c, op: c.op === "" ? s.cmd.op : c.op, ...c.op === "" ? { joined: true } : {}, ...fed.length ? { fed } : {}, ...shell ? { shell } : {}, ...c.argv.length ? { assigns: { ...outer, ...c.assigns }, ...drop } : {} })));
 }
 function markSwitch(w, s) {
   const words = s.argv.slice(1);
@@ -1971,7 +1972,7 @@ function pipedWords(w, s) {
     if (idx < 0)
       break;
     cmd = w.queue[idx];
-    if (cmd.argv[0] === "}" || cmd.argv[0] === "fi" || cmd.argv[0] === "done" || w.queue[idx + 1].op.includes(")")) {
+    if (cmd.argv[0] === "}" || cmd.argv[0] === "fi" || cmd.argv[0] === "done" || w.queue[idx + 1].op.includes(")") || !cmd.argv.length && cmd.op.endsWith(")")) {
       return w.queue.flatMap((c) => [...c.argv, ...Object.values(c.assigns), ...c.input ?? []]);
     }
     words.push(...outputWords(cmd));
@@ -1998,12 +1999,14 @@ function inheritedWords(w, idx) {
     return found;
   };
   const skip = (c) => c.op === "$(" || c.again === true;
+  const shell = w.queue[idx].shell ?? "";
   let closed = 0;
+  let subshells = 0;
   for (let j = idx;j >= 0; j--) {
     const cmd = w.queue[j];
     if (j !== idx && skip(cmd))
       continue;
-    if (j !== idx && cmd.argv.length === 1 && cmd.argv[0] === "exec")
+    if (j !== idx && cmd.argv.length === 1 && cmd.argv[0] === "exec" && !subshells && shell.startsWith(cmd.shell ?? ""))
       words.push(...cmd.input ?? []);
     const opens = (op) => {
       if (closed)
@@ -2020,10 +2023,14 @@ function inheritedWords(w, idx) {
     if (cmd.joined)
       continue;
     for (let k = cmd.op.length - 1;k >= 0; k--) {
-      if (cmd.op[k] === ")")
+      if (cmd.op[k] === ")") {
         closed++;
-      else if (cmd.op[k] === "(")
+        subshells++;
+      } else if (cmd.op[k] === "(") {
         opens(cmd.op.slice(0, k));
+        if (subshells)
+          subshells--;
+      }
     }
   }
   let opened = 0;

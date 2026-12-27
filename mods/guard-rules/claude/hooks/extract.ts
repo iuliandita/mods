@@ -298,7 +298,8 @@ function inlineScript(w: Walk, s: Step): void {
   const outer = u.assigns
   const drop = { unset: [...u.unset], clear: u.clear || resetsInfraEnv(s), chdir: u.chdir, loaded: u.loaded }
   const fed = stdinWords(w, s)
-  w.queue.splice(s.idx + 1, 0, ...inner.cmds.map((c) => ({ ...c, op: c.op === '' ? s.cmd.op : c.op, ...(c.op === '' ? { joined: true } : {}), ...(fed.length ? { fed } : {}), ...(c.argv.length ? { assigns: { ...outer, ...c.assigns }, ...drop } : {}) })))
+  const shell = name === 'eval' ? s.cmd.shell : `${s.cmd.shell ?? ''}${s.idx}/`
+  w.queue.splice(s.idx + 1, 0, ...inner.cmds.map((c) => ({ ...c, op: c.op === '' ? s.cmd.op : c.op, ...(c.op === '' ? { joined: true } : {}), ...(fed.length ? { fed } : {}), ...(shell ? { shell } : {}), ...(c.argv.length ? { assigns: { ...outer, ...c.assigns }, ...drop } : {}) })))
 }
 
 // A command the guard does not model that names a tool among its arguments runs it out of sight.
@@ -399,7 +400,7 @@ function pipedWords(w: Walk, s: Pick<Step, 'cmd' | 'idx'>): string[] {
     if (idx < 0) break
     cmd = w.queue[idx]!
     // Group output is not evaluated: conservatively check the enclosing command's literal words.
-    if (cmd.argv[0] === '}' || cmd.argv[0] === 'fi' || cmd.argv[0] === 'done' || w.queue[idx + 1]!.op.includes(')')) {
+    if (cmd.argv[0] === '}' || cmd.argv[0] === 'fi' || cmd.argv[0] === 'done' || w.queue[idx + 1]!.op.includes(')') || (!cmd.argv.length && cmd.op.endsWith(')'))) {
       return w.queue.flatMap((c) => [...c.argv, ...Object.values(c.assigns), ...(c.input ?? [])])
     }
     words.push(...outputWords(cmd))
@@ -431,12 +432,14 @@ function inheritedWords(w: Walk, idx: number): string[] {
   }
   // A substitution has its own groups, and a repeated loop body has no opening word.
   const skip = (c: Simple) => c.op === '$(' || c.again === true
+  const shell = w.queue[idx]!.shell ?? ''
   let closed = 0
+  let subshells = 0
   for (let j = idx; j >= 0; j--) {
     const cmd = w.queue[j]!
     if (j !== idx && skip(cmd)) continue
-    // `exec <<< text` changes the stdin of every later command.
-    if (j !== idx && cmd.argv.length === 1 && cmd.argv[0] === 'exec') words.push(...(cmd.input ?? []))
+    // `exec <<< text` changes the stdin of every later command in its shell, and of the shells those start.
+    if (j !== idx && cmd.argv.length === 1 && cmd.argv[0] === 'exec' && !subshells && shell.startsWith(cmd.shell ?? '')) words.push(...(cmd.input ?? []))
     const opens = (op: string) => {
       if (closed) closed--
       // A pipe into a group is also the first command's own pipe, which its caller reads.
@@ -448,8 +451,13 @@ function inheritedWords(w: Walk, idx: number): string[] {
     }
     if (cmd.joined) continue
     for (let k = cmd.op.length - 1; k >= 0; k--) {
-      if (cmd.op[k] === ')') closed++
-      else if (cmd.op[k] === '(') opens(cmd.op.slice(0, k))
+      if (cmd.op[k] === ')') {
+        closed++
+        subshells++
+      } else if (cmd.op[k] === '(') {
+        opens(cmd.op.slice(0, k))
+        if (subshells) subshells--
+      }
     }
   }
   let opened = 0
