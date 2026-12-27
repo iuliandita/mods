@@ -57,8 +57,9 @@ For every command, ssh or not (`scp`, `rsync -e`), a word naming one of those op
 and backslashes removed. ssh runs the value through a shell, so a variable, substitution, glob or brace in it is
 unparsed, and so is a percent token that is not an argument or `host:port` piece (`g%h`, `"g"%h`, `%L`, a token that
 starts the value or follows `;`) or that appears next to a `HostName`, `User` or `-l` override. ssh config files are
-not read. Input given to an enclosing group or loop (`{ ssh host; } <<< '...'`) is not carried to the ssh
-inside it, so that form is a known gap.
+not read. Literal input given to an enclosing group, loop or script (`{ ssh host; } <<< '...'`,
+`echo '...' | bash -c 'ssh host'`) or set by an earlier `exec <<<` counts as input of the ssh inside it, also when
+the command only might read it. The same holds for the other commands that can run their input (`xargs`, `at`, `php`).
 
 ### When a command is unparsed
 

@@ -5,6 +5,8 @@ import { liftAssigns } from './words'
 // `unset`, `clear` and `chdir` carry an outer `env -u`/`env -i`/`env -C` into a `bash -c` script.
 // `again` marks a loop body queued a second time for the back edge.
 // `dyn[i]` marks a word of `argv` that is not literal: built from a variable or substitution, or an unquoted glob or brace.
+// `fed` holds the words a wrapper (`bash -c`, `eval`) passes on as stdin to the commands of its script, and `joined`
+// marks a script's first command, which repeats the wrapper's `op`.
 // `input` holds the heredoc and here-string bodies the command reads; `outputs` the files it redirects output to.
 export type Simple = {
   argv: string[]
@@ -19,6 +21,8 @@ export type Simple = {
   loaded?: string
   chdir?: string[]
   again?: boolean
+  fed?: string[]
+  joined?: boolean
 }
 
 export const MAX_DEPTH = 4
@@ -65,10 +69,12 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
     endWord()
     cmds.push(...nested.map((c) => ({ ...c, op: '$(' })))
     nested = []
-    if (words.length || outputs.length) {
+    // Input without a command word belongs to the group that just closed: `( ... ) <<< text`.
+    const fed = input.length > 0 || pending.some((hd) => hd.owner === input)
+    if (words.length || outputs.length || fed) {
       cmds.push({
         ...toSimple(words, wdyn, sep),
-        ...(input.length || pending.some((hd) => hd.owner === input) ? { input } : {}),
+        ...(fed ? { input } : {}),
         ...(outputs.length ? { outputs } : {}),
       })
       sep = ''

@@ -935,10 +935,11 @@ function tokenize(src, depth = 0) {
     endWord();
     cmds.push(...nested.map((c) => ({ ...c, op: "$(" })));
     nested = [];
-    if (words.length || outputs.length) {
+    const fed = input.length > 0 || pending.some((hd) => hd.owner === input);
+    if (words.length || outputs.length || fed) {
       cmds.push({
         ...toSimple(words, wdyn, sep),
-        ...input.length || pending.some((hd) => hd.owner === input) ? { input } : {},
+        ...fed ? { input } : {},
         ...outputs.length ? { outputs } : {}
       });
       sep = "";
@@ -1815,6 +1816,10 @@ var STRUCTURES = {
 };
 var FLOW_HEADS = new Set(["[", "[[", "test", "for", "true", "false", ":"]);
 var SINGLE_PIPE = /(?:^|[^|])\|(?:[^|]|$)/;
+var OPENERS = new Set(["{", "if", "while", "until", "for", "select", "case"]);
+var CLOSERS = new Set(["}", "fi", "done", "esac"]);
+var GROUP_WORDS = new Set([...OPENERS, ...CLOSERS, "do", "then", "else", "elif", "!", "time"]);
+var NO_WORDS = [];
 var SINGLE_AMP = /(?:^|[^&])&(?:[^&]|$)/;
 var MAX_FANOUT = 16;
 var MAX_QUEUE = 4000;
@@ -2024,7 +2029,8 @@ function inlineScript(w, s) {
     mark(w, why);
   const outer = u.assigns;
   const drop = { unset: [...u.unset], clear: u.clear || resetsInfraEnv(s), chdir: u.chdir, loaded: u.loaded };
-  w.queue.splice(s.idx + 1, 0, ...inner.cmds.map((c) => ({ ...c, op: c.op === "" ? s.cmd.op : c.op, ...c.argv.length ? { assigns: { ...outer, ...c.assigns }, ...drop } : {} })));
+  const fed = stdinWords(w, s);
+  w.queue.splice(s.idx + 1, 0, ...inner.cmds.map((c) => ({ ...c, op: c.op === "" ? s.cmd.op : c.op, ...c.op === "" ? { joined: true } : {}, ...fed.length ? { fed } : {}, ...c.argv.length ? { assigns: { ...outer, ...c.assigns }, ...drop } : {} })));
 }
 function markSwitch(w, s) {
   const words = s.argv.slice(1);
@@ -2100,6 +2106,12 @@ function sedFileSlots(s) {
   }
   return !scripts.length || scripts.some((script) => script.includes("e")) ? null : files;
 }
+function outputWords(cmd) {
+  const u = unwrap(cmd);
+  const name = basename(u.argv[0] ?? "");
+  const modeled = name === "git" || name === "gh" || name === "glab" || name === "tea" || name === "fj" || INFRA_TOOLS.has(name);
+  return [...u.argv.slice(modeled ? 1 : 0), ...Object.values(u.assigns), ...cmd.input ?? []];
+}
 function pipedWords(w, s) {
   const words = [];
   let cmd = s.cmd;
@@ -2124,12 +2136,87 @@ function pipedWords(w, s) {
     if (cmd.argv[0] === "}" || cmd.argv[0] === "fi" || cmd.argv[0] === "done" || w.queue[idx + 1].op.includes(")")) {
       return w.queue.flatMap((c) => [...c.argv, ...Object.values(c.assigns), ...c.input ?? []]);
     }
-    const u = unwrap(cmd);
-    const name = basename(u.argv[0] ?? "");
-    const modeled = name === "git" || name === "gh" || name === "glab" || name === "tea" || name === "fj" || INFRA_TOOLS.has(name);
-    words.push(...u.argv.slice(modeled ? 1 : 0), ...Object.values(u.assigns), ...cmd.input ?? []);
+    words.push(...outputWords(cmd));
   }
   return words;
+}
+function groupWords(cmd) {
+  const end = cmd.argv.findIndex((a) => !GROUP_WORDS.has(a));
+  return end === 0 ? NO_WORDS : cmd.argv.slice(0, end === -1 ? undefined : end);
+}
+function inheritedWords(w, idx) {
+  const words = [...w.queue[idx].fed ?? []];
+  if (w.queue[idx].op === "$(") {
+    let owner = idx;
+    while (owner < w.queue.length - 1 && w.queue[owner].op === "$(")
+      owner++;
+    if (w.queue[owner].op !== "$(")
+      words.push(...w.queue[owner].input ?? [], ...inheritedWords(w, owner));
+  }
+  const redirected = (j) => {
+    const found = [...w.queue[j].input ?? []];
+    for (let k = j - 1;k > idx && w.queue[k].op === "$("; k--)
+      found.push(...outputWords(w.queue[k]));
+    return found;
+  };
+  const skip = (c) => c.op === "$(" || c.again === true;
+  let closed = 0;
+  for (let j = idx;j >= 0; j--) {
+    const cmd = w.queue[j];
+    if (j !== idx && skip(cmd))
+      continue;
+    if (j !== idx && cmd.argv.length === 1 && cmd.argv[0] === "exec")
+      words.push(...cmd.input ?? []);
+    const opens = (op) => {
+      if (closed)
+        closed--;
+      else if (j !== idx && SINGLE_PIPE.test(op))
+        words.push(...pipedWords(w, { cmd, idx: j }));
+    };
+    for (const word of groupWords(cmd).toReversed()) {
+      if (CLOSERS.has(word))
+        closed++;
+      else if (OPENERS.has(word))
+        opens(cmd.op);
+    }
+    if (cmd.joined)
+      continue;
+    for (let k = cmd.op.length - 1;k >= 0; k--) {
+      if (cmd.op[k] === ")")
+        closed++;
+      else if (cmd.op[k] === "(")
+        opens(cmd.op.slice(0, k));
+    }
+  }
+  let opened = 0;
+  for (let j = idx + 1;j < w.queue.length; j++) {
+    const cmd = w.queue[j];
+    if (skip(cmd))
+      continue;
+    const closes = (fed = true) => {
+      if (opened)
+        opened--;
+      else if (fed)
+        words.push(...redirected(j));
+    };
+    if (!cmd.joined)
+      for (const ch of cmd.op) {
+        if (ch === "(")
+          opened++;
+        else if (ch === ")")
+          closes(cmd.argv.length === 0);
+      }
+    for (const word of groupWords(cmd)) {
+      if (OPENERS.has(word))
+        opened++;
+      else if (CLOSERS.has(word))
+        closes();
+    }
+  }
+  return words;
+}
+function stdinWords(w, s) {
+  return [...s.cmd.input ?? [], ...pipedWords(w, s), ...inheritedWords(w, s.idx)];
 }
 function followSsh(w, s) {
   if (SINGLE_PIPE.test(s.cmd.op) || s.cmd.op === "$(" || s.cmd.input?.length)
@@ -2198,6 +2285,11 @@ function markOpaque(w, s) {
   if (s.u.clear || s.u.unset.has("PATH"))
     mark(w, "a cleared PATH for an unmodeled command");
   const bare = s.argv[0] === s.name;
+  if (s.name === "ssh") {
+    const fed = toolWords(inheritedWords(w, s.idx).join(" "), { shells: true });
+    if (fed.length)
+      w.local.push({ why: `ssh with ${fed.join(", ")} in the input of the group, loop or script around it`, tools: fed });
+  }
   if (bare && s.name === "ssh" && followSsh(w, s))
     return;
   const executableOption = s.name === "rg" ? s.argv.some((a) => a === "--pre" || a.startsWith("--pre=")) : s.name === "man" && s.argv.slice(1).some((a) => /^-[^-]*[PH]|^--(?:pager|html)(?:=|$)/.test(a));
@@ -2219,7 +2311,7 @@ function markOpaque(w, s) {
   });
   if (!PLAIN_WORD.test(s.argv[0]))
     words.push(s.argv[0]);
-  const input = s.name === "sed" && sedFiles !== null ? [] : [...s.cmd.input ?? [], ...executor ? pipedWords(w, s) : []];
+  const input = s.name === "sed" && sedFiles !== null ? [] : [...s.cmd.input ?? [], ...executor ? pipedWords(w, s) : [], ...executor && s.name !== "ssh" ? inheritedWords(w, s.idx) : []];
   const tools = toolWords([...words, ...input].join(" "), { shells: true });
   if (tools.length)
     w.local.push({ why: `${s.name} with ${tools.join(", ")} among its words`, tools });

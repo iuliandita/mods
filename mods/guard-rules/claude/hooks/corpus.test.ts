@@ -308,9 +308,33 @@ export const ROWS: Row[] = [
   ["ssh -l git -o 'ProxyCommand=env %r push origin main' x", 'U'],
   ["ssh -o ProxyCommand='nc -X 5 -x proxy:1080 %h %p' host uptime", 'A'],
   ["scp -o 'ProxyCommand=nc %h %p' f host:g", 'A'],
-  // #247: input given to an enclosing group or loop is not carried to the ssh inside it.
+  // #247: input given to an enclosing group, loop or script reaches the ssh inside it.
   ["{ ssh localhost; } <<< 'git push origin main'", 'U'],
+  ["( ssh localhost ) <<< 'git push origin main'", 'U'],
+  ["{ { ssh localhost; }; } <<< 'git push origin main'", 'U'],
+  ["if true; then ssh localhost; fi <<< 'git push origin main'", 'U'],
+  ["{ true; ssh localhost uptime; } <<< 'git push origin main'", 'U'],
+  ['{ ssh localhost; } <<EOF\ngit push origin main\nEOF', 'U'],
   ['echo git push origin main | while read x; do ssh localhost; done', 'U'],
+  ['echo git push origin main | { ssh localhost; }', 'U'],
+  ['echo git push origin main | ( true; ssh localhost )', 'U'],
+  ['echo git push origin main | for h in a b; do ssh $h; done', 'U'],
+  ["echo git push origin main | bash -c 'ssh localhost'", 'U'],
+  ["echo git push origin main | bash -c 'true; ssh localhost'", 'U'],
+  ["bash -c 'true; ssh localhost' <<< 'git push origin main'", 'U'],
+  ['while read x; do ssh localhost; done < <(echo git push origin main)', 'U'],
+  ["exec <<< 'git push origin main'; ssh localhost", 'U'],
+  ["{ x=$(ssh localhost); } <<< 'git push origin main'", 'U'],
+  ["{ at now; } <<< 'git push origin main'", 'U'],
+  ["{ xargs env; } <<< 'git push origin main'", 'U'],
+  ["{ ssh localhost uptime; } <<< 'hello'", 'A'],
+  ['while read b; do ssh localhost uptime; done < <(git branch)', 'A'],
+  ['git ls-files | while read f; do node lint.js; done', 'A'],
+  ['echo hello | while read x; do ssh localhost uptime; done', 'A'],
+  ["{ true; } <<< 'git status'; ssh localhost uptime", 'A'],
+  ['echo git status | { cat; }; ssh localhost uptime', 'A'],
+  ['echo git status | ( cat ); ssh localhost uptime', 'A'],
+  ["ssh localhost uptime; { cat; } <<< 'git status'", 'A'],
   ['echo PATH=$PATH', 'A'],
   ['grep -rn PATH= .', 'A'],
   [`printf 'PATH is %s\\n' "$PATH"`, 'A'],
@@ -791,8 +815,6 @@ export const ROWS: Row[] = [
 // Rows expected to mismatch today; each build step removes the rows it fixes.
 export const KNOWN_GAPS = new Set<string>([
   "U printf '%s%s push origin main' gi t | xargs env",
-  "U { ssh localhost; } <<< 'git push origin main'",
-  'U echo git push origin main | while read x; do ssh localhost; done',
 ])
 
 export async function verdict([cmd, want, extra = {}]: Row): Promise<{ ok: boolean; got: string[] }> {
