@@ -1190,15 +1190,16 @@ function tokenize(src, depth = 0) {
       const op = src.slice(from, i);
       while (isSpace(src[i] ?? ""))
         i++;
-      const process2 = src.startsWith("<(", i);
+      const start = i;
       const target = discardWord();
-      if (op === "<" && (fd === "" || fd === "0")) {
-        if (process2)
+      if ((op === "<" || op === "<&") && (fd === "" || fd === "0")) {
+        const raw = src.slice(start, i);
+        if (src.startsWith("<(", start))
           stdin = "process";
-        else if (target === "/dev/null" || /^(?!\/dev\/|\/proc\/)[\w@%+=:,.\/~-]+$/.test(target))
-          stdin = "file";
+        else if (op === "<&" || /[$`*?[{]/.test(raw) || /(?:^|\/)(?:stdin|fd\/\d+)$/.test(raw.replace(/["'\\]/g, "")))
+          stdin = "other";
         else
-          stdin = undefined;
+          stdin = "file";
       }
       if (op.includes(">") && !(op.endsWith("&") && /^(?:\d+|-)$/.test(target)))
         outputs.push(target);
@@ -2168,6 +2169,9 @@ function nextOp(w, idx) {
     k++;
   return w.queue[k]?.op ?? "";
 }
+function replacesStdin(cmd) {
+  return cmd.stdin === "file" || cmd.stdin === "process";
+}
 function previousStage(w, idx) {
   let p = idx - 1;
   while (p >= 0 && w.queue[p].op === "$(")
@@ -2183,7 +2187,7 @@ function previousStage(w, idx) {
 }
 function inheritedWords(w, idx) {
   const own = w.queue[idx];
-  if (own.input || own.stdin)
+  if (own.input || replacesStdin(own) || own.again)
     return [];
   if (own.op === "$(") {
     let owner = idx;
@@ -2191,8 +2195,9 @@ function inheritedWords(w, idx) {
       owner++;
     return w.queue[owner].op === "$(" ? [] : [...w.queue[owner].input ?? [], ...inheritedWords(w, owner)];
   }
-  const piped = (cmd, op = cmd.op) => !cmd.joined && SINGLE_PIPE.test(op);
-  if (piped(own) && !own.op.endsWith("(") && !groupWords(own).some((a) => OPENERS.has(a)))
+  const piped = (cmd, op = cmd.op) => !cmd.joined && SINGLE_PIPE.test(op) && !/\([^|]*$/.test(op);
+  const opensGroup = (cmd) => groupWords(cmd).some((a) => OPENERS.has(a));
+  if (piped(own) && !opensGroup(own))
     return previousStage(w, idx);
   const script = own.script ?? "";
   const inside = (cmd) => (cmd.script ?? "").startsWith(script);
@@ -2208,7 +2213,7 @@ function inheritedWords(w, idx) {
       continue;
     if (!inside(cmd))
       break;
-    if (j !== idx && cmd.argv.at(-1) === "exec" && groupWords(cmd).length === cmd.argv.length - 1 && cmd.input && !piped(cmd) && !forked(j) && !(cmd.script ?? "").slice(script.length).includes("s")) {
+    if (j !== idx && cmd.argv.at(-1) === "exec" && groupWords(cmd).length === cmd.argv.length - 1 && cmd.input && (!piped(cmd) || opensGroup(cmd)) && !forked(j) && !(cmd.script ?? "").slice(script.length).includes("s")) {
       (closed.at(-1)?.words ?? execs.at(-1)).push(...cmd.input);
     }
     const opens = (fromPipe) => {
@@ -2223,10 +2228,10 @@ function inheritedWords(w, idx) {
       }
       return false;
     };
-    for (const word of groupWords(cmd).toReversed()) {
+    for (const [k, word] of groupWords(cmd).toReversed().entries()) {
       if (CLOSERS.has(word))
-        closed.push({ forked: forked(j), words: [] });
-      else if (OPENERS.has(word) && opens(piped(cmd)) && j !== idx)
+        closed.push({ forked: forked(j) || k === 0 && !!(cmd.input || cmd.stdin), words: [] });
+      else if (OPENERS.has(word) && opens(piped(cmd) && !groupWords(cmd).slice(0, -k - 1).some((a) => OPENERS.has(a))) && j !== idx)
         return [];
     }
     if (cmd.joined)
@@ -2251,7 +2256,7 @@ function inheritedWords(w, idx) {
         opened--;
         return;
       }
-      if (!last || !cmd.input && !cmd.stdin) {
+      if (!last || !cmd.input && !replacesStdin(cmd)) {
         redirects.push(undefined);
         return;
       }

@@ -423,6 +423,11 @@ function nextOp(w: Walk, idx: number): string {
   return w.queue[k]?.op ?? ''
 }
 
+// A redirect that certainly replaces the stdin of the groups around the command.
+function replacesStdin(cmd: Simple): boolean {
+  return cmd.stdin === 'file' || cmd.stdin === 'process'
+}
+
 // What a pipeline stage may pass on from the stdin of the stages before it.
 function previousStage(w: Walk, idx: number): string[] {
   let p = idx - 1
@@ -441,15 +446,18 @@ function previousStage(w: Walk, idx: number): string[] {
 // first redirect or pipe, which replaces what lies further out.
 function inheritedWords(w: Walk, idx: number): string[] {
   const own = w.queue[idx]!
-  if (own.input || own.stdin) return []
+  // A repeated loop body stands outside its loop; the first copy is checked in place.
+  if (own.input || replacesStdin(own) || own.again) return []
   if (own.op === '$(') {
     // A substitution shares the stdin of the command that holds it, which follows it in the queue.
     let owner = idx
     while (owner < w.queue.length - 1 && w.queue[owner]!.op === '$(') owner++
     return w.queue[owner]!.op === '$(' ? [] : [...(w.queue[owner]!.input ?? []), ...inheritedWords(w, owner)]
   }
-  const piped = (cmd: Simple, op = cmd.op) => !cmd.joined && SINGLE_PIPE.test(op)
-  if (piped(own) && !own.op.endsWith('(') && !groupWords(own).some((a) => OPENERS.has(a))) return previousStage(w, idx)
+  // A pipe before `| ( {` feeds the outermost of the groups that open there, or the command when none does.
+  const piped = (cmd: Simple, op = cmd.op) => !cmd.joined && SINGLE_PIPE.test(op) && !/\([^|]*$/.test(op)
+  const opensGroup = (cmd: Simple) => groupWords(cmd).some((a) => OPENERS.has(a))
+  if (piped(own) && !opensGroup(own)) return previousStage(w, idx)
 
   const script = own.script ?? ''
   const inside = (cmd: Simple) => (cmd.script ?? '').startsWith(script)
@@ -460,14 +468,14 @@ function inheritedWords(w: Walk, idx: number): string[] {
   // The enclosing groups from the inside out, and the `exec <<< text` words set in each; the last entry is outside all.
   const openers: { piped: boolean; j: number }[] = []
   const execs: string[][] = [[]]
-  // Groups that closed before the command, with the exec words they leave behind when they run in the same shell.
+  // Groups that closed before the command, with the exec words they leave behind unless `forked`.
   const closed: { forked: boolean; words: string[] }[] = []
   const ownGroup = CLOSERS.has(own.argv[0] ?? '')
   for (let j = idx; j >= 0; j--) {
     const cmd = w.queue[j]!
     if (j !== idx && skip(cmd)) continue
     if (!inside(cmd)) break
-    if (j !== idx && cmd.argv.at(-1) === 'exec' && groupWords(cmd).length === cmd.argv.length - 1 && cmd.input && !piped(cmd) && !forked(j) && !(cmd.script ?? '').slice(script.length).includes('s')) {
+    if (j !== idx && cmd.argv.at(-1) === 'exec' && groupWords(cmd).length === cmd.argv.length - 1 && cmd.input && (!piped(cmd) || opensGroup(cmd)) && !forked(j) && !(cmd.script ?? '').slice(script.length).includes('s')) {
       (closed.at(-1)?.words ?? execs.at(-1)!).push(...cmd.input)
     }
     const opens = (fromPipe: boolean): boolean => {
@@ -482,9 +490,10 @@ function inheritedWords(w: Walk, idx: number): string[] {
       }
       return false
     }
-    for (const word of groupWords(cmd).toReversed()) {
-      if (CLOSERS.has(word)) closed.push({ forked: forked(j), words: [] })
-      else if (OPENERS.has(word) && opens(piped(cmd)) && j !== idx) return []
+    for (const [k, word] of groupWords(cmd).toReversed().entries()) {
+      // The shell restores its stdin after a group with a redirect of its own.
+      if (CLOSERS.has(word)) closed.push({ forked: forked(j) || (k === 0 && !!(cmd.input || cmd.stdin)), words: [] })
+      else if (OPENERS.has(word) && opens(piped(cmd) && !groupWords(cmd).slice(0, -k - 1).some((a) => OPENERS.has(a))) && j !== idx) return []
     }
     if (cmd.joined) continue
     for (let k = cmd.op.length - 1; k >= 0; k--) {
@@ -505,7 +514,7 @@ function inheritedWords(w: Walk, idx: number): string[] {
         opened--
         return
       }
-      if (!last || (!cmd.input && !cmd.stdin)) {
+      if (!last || (!cmd.input && !replacesStdin(cmd))) {
         redirects.push(undefined)
         return
       }
