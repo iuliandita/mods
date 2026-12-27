@@ -485,14 +485,13 @@ function inheritedWords(w: Walk, idx: number): string[] {
   // A repeated loop body stands after its loop. Its first copy is checked in place, so only the exec words that the
   // loop leaves for the next round count here.
   let loopWords: string[] | undefined
-  // An `exec` may have changed any descriptor.
-  let reopened = false
+  // An `exec` may have changed any descriptor, also one further down in a loop.
+  const reopened = w.queue.some((cmd) => cmd.argv.includes('exec'))
   const ownGroup = CLOSERS.has(own.argv[0] ?? '')
   for (let j = idx; j >= 0 && !loopWords; j--) {
     const cmd = w.queue[j]!
     if ((j !== idx || own.again) && skip(cmd)) continue
     if (!inside(cmd)) break
-    if (cmd.argv.includes('exec')) reopened = true
     if (j !== idx && cmd.argv.at(-1) === 'exec' && groupWords(cmd).length === cmd.argv.length - 1 && (!piped(cmd) || opensGroup(cmd)) && !forked(j) && !(cmd.script ?? '').slice(script.length).includes('s')) {
       (closed.at(-1)?.words ?? execs.at(-1)!).push(...redirectWords(w, j))
     }
@@ -644,9 +643,12 @@ function sshIgnoresStdin(s: Step): boolean {
   for (let i = 1; i < s.argv.length; i++) {
     const a = s.argv[i]!
     if (s.dyn[i] || !/^-[A-Za-z0-9]/.test(a)) return false
-    const value = [...a.slice(1)].findIndex((c) => SSH_VALUE_OPTS.has(c))
-    if (/[nf]/.test(value === -1 ? a : a.slice(0, value + 1))) return true
-    if (value === a.length - 2) i++
+    const letters = [...a.slice(1)]
+    const end = letters.findIndex((c) => c === 'n' || c === 'f' || !SSH_FLAG_OPTS.has(c))
+    if (end === -1) continue
+    if (letters[end] === 'n' || letters[end] === 'f') return true
+    if (!SSH_VALUE_OPTS.has(letters[end]!)) return false
+    if (end === letters.length - 1) i++
   }
   return false
 }

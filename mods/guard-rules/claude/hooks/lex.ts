@@ -96,7 +96,9 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
   }
   // The number of `3<<< text` stays a word, so that the text is still read as the input of a command.
   const otherDescriptor = (): boolean => inWord && /^\d+$/.test(cur) && Number(cur) !== 0
-  const ownFd = (): string | undefined => (inWord && /^[1-9]$/.test(cur) ? cur : undefined)
+  // `03<` is descriptor 3. Bash gives out descriptors from 10 up by itself (`{name}<`), so those stay uncertain.
+  const fdName = (word: string): string | undefined => /^0*([1-9])$/.exec(word)?.[1]
+  const ownFd = (): string | undefined => (inWord ? fdName(cur) : undefined)
   // Substitutions run before the command that contains them.
   const endCmd = () => {
     endWord()
@@ -104,7 +106,7 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
     nested = []
     // Input without a command word belongs to the group that just closed: `( ... ) <<< text`.
     const fed = input.length > 0 || pending.some((hd) => hd.owner === input)
-    if (words.length || outputs.length || ((fed || stdin || process) && sep.endsWith(')'))) {
+    if (words.length || outputs.length || ((fed || stdin || process || Object.keys(fds).length) && sep.endsWith(')'))) {
       cmds.push({
         ...toSimple(words, wdyn, sep),
         ...(fed ? { input } : {}),
@@ -345,6 +347,7 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
       i = end
     } else if (c === '>' || c === '<' || (c === '&' && src[i + 1] === '>')) {
       const fd = ownFd()
+      const zero = inWord && /^0+$/.test(cur)
       const forStdin = redirectsStdin()
       const from = i
       while (i < src.length && (src[i] === '>' || src[i] === '<' || src[i] === '&' || src[i] === '|')) i++
@@ -356,14 +359,14 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
       const raw = src.slice(start, i)
       const name = raw.replace(/\\\n/g, '').replace(/["'\\]/g, '')
       const kind = src.startsWith('<(', start) ? 'process'
-        : op === '<&' ? 'copy'
+        : op.endsWith('&') ? 'copy'
           : /[$`*?[{]/.test(raw) || (/^\/+(?:dev|proc)\/|(?:^|\/)(?:stdin|fd\/\d+)$/.test(name) && name !== '/dev/null') ? 'other'
             : 'file'
       if (fd) fds[fd] = op === '<' && (kind === 'process' || kind === 'file')
-      // `<&0` changes nothing.
-      if ((op === '<' || (op === '<&' && target !== '0')) && forStdin) {
+      // `<&0` changes nothing, and `0>&3` is `<&3`.
+      if ((op === '<' || ((op === '<&' || (op === '>&' && zero)) && !/^0+$/.test(target))) && forStdin) {
         stdin = kind
-        copyOf = /^[1-9]$/.test(target) ? target : undefined
+        copyOf = fdName(target)
       }
       // `>&2` and `2>&1` duplicate a descriptor rather than open a file.
       if (op.includes('>') && !(op.endsWith('&') && /^(?:\d+|-)$/.test(target))) outputs.push(target)

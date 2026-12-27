@@ -949,13 +949,14 @@ function tokenize(src, depth = 0) {
     return !named;
   };
   const otherDescriptor = () => inWord && /^\d+$/.test(cur) && Number(cur) !== 0;
-  const ownFd = () => inWord && /^[1-9]$/.test(cur) ? cur : undefined;
+  const fdName = (word) => /^0*([1-9])$/.exec(word)?.[1];
+  const ownFd = () => inWord ? fdName(cur) : undefined;
   const endCmd = () => {
     endWord();
     cmds.push(...nested.map((c) => ({ ...c, op: "$(" })));
     nested = [];
     const fed = input.length > 0 || pending.some((hd) => hd.owner === input);
-    if (words.length || outputs.length || (fed || stdin || process2) && sep.endsWith(")")) {
+    if (words.length || outputs.length || (fed || stdin || process2 || Object.keys(fds).length) && sep.endsWith(")")) {
       cmds.push({
         ...toSimple(words, wdyn, sep),
         ...fed ? { input } : {},
@@ -1209,6 +1210,7 @@ function tokenize(src, depth = 0) {
       i = end;
     } else if (c === ">" || c === "<" || c === "&" && src[i + 1] === ">") {
       const fd = ownFd();
+      const zero = inWord && /^0+$/.test(cur);
       const forStdin = redirectsStdin();
       const from = i;
       while (i < src.length && (src[i] === ">" || src[i] === "<" || src[i] === "&" || src[i] === "|"))
@@ -1222,12 +1224,12 @@ function tokenize(src, depth = 0) {
         process2 = true;
       const raw = src.slice(start, i);
       const name = raw.replace(/\\\n/g, "").replace(/["'\\]/g, "");
-      const kind = src.startsWith("<(", start) ? "process" : op === "<&" ? "copy" : /[$`*?[{]/.test(raw) || /^\/+(?:dev|proc)\/|(?:^|\/)(?:stdin|fd\/\d+)$/.test(name) && name !== "/dev/null" ? "other" : "file";
+      const kind = src.startsWith("<(", start) ? "process" : op.endsWith("&") ? "copy" : /[$`*?[{]/.test(raw) || /^\/+(?:dev|proc)\/|(?:^|\/)(?:stdin|fd\/\d+)$/.test(name) && name !== "/dev/null" ? "other" : "file";
       if (fd)
         fds[fd] = op === "<" && (kind === "process" || kind === "file");
-      if ((op === "<" || op === "<&" && target !== "0") && forStdin) {
+      if ((op === "<" || (op === "<&" || op === ">&" && zero) && !/^0+$/.test(target)) && forStdin) {
         stdin = kind;
-        copyOf = /^[1-9]$/.test(target) ? target : undefined;
+        copyOf = fdName(target);
       }
       if (op.includes(">") && !(op.endsWith("&") && /^(?:\d+|-)$/.test(target)))
         outputs.push(target);
@@ -2246,7 +2248,7 @@ function inheritedWords(w, idx) {
   const execs = [[]];
   const closed = [];
   let loopWords;
-  let reopened = false;
+  const reopened = w.queue.some((cmd) => cmd.argv.includes("exec"));
   const ownGroup = CLOSERS.has(own.argv[0] ?? "");
   for (let j = idx;j >= 0 && !loopWords; j--) {
     const cmd = w.queue[j];
@@ -2254,8 +2256,6 @@ function inheritedWords(w, idx) {
       continue;
     if (!inside(cmd))
       break;
-    if (cmd.argv.includes("exec"))
-      reopened = true;
     if (j !== idx && cmd.argv.at(-1) === "exec" && groupWords(cmd).length === cmd.argv.length - 1 && (!piped(cmd) || opensGroup(cmd)) && !forked(j) && !(cmd.script ?? "").slice(script.length).includes("s")) {
       (closed.at(-1)?.words ?? execs.at(-1)).push(...redirectWords(w, j));
     }
@@ -2416,10 +2416,15 @@ function sshIgnoresStdin(s) {
     const a = s.argv[i];
     if (s.dyn[i] || !/^-[A-Za-z0-9]/.test(a))
       return false;
-    const value = [...a.slice(1)].findIndex((c) => SSH_VALUE_OPTS.has(c));
-    if (/[nf]/.test(value === -1 ? a : a.slice(0, value + 1)))
+    const letters = [...a.slice(1)];
+    const end = letters.findIndex((c) => c === "n" || c === "f" || !SSH_FLAG_OPTS.has(c));
+    if (end === -1)
+      continue;
+    if (letters[end] === "n" || letters[end] === "f")
       return true;
-    if (value === a.length - 2)
+    if (!SSH_VALUE_OPTS.has(letters[end]))
+      return false;
+    if (end === letters.length - 1)
       i++;
   }
   return false;
