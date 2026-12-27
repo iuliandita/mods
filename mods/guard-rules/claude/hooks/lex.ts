@@ -8,7 +8,7 @@ import { liftAssigns } from './words'
 // `fed` holds the words a wrapper (`bash -c`, `eval`) passes on as stdin to the commands of its script, and `joined`
 // marks a script's first command, which repeats the wrapper's `op`.
 // `script` is the path of wrapper scripts a command came from: `e` for `eval`, which runs in the same shell, else `s`.
-// `stdin` marks a stdin redirect: from a literal file, from a process substitution (queued as a `$(` before the command),
+// `stdin` marks a redirect of descriptor 0: from a heredoc or here-string (`text`), from a literal file, from a process substitution (queued as a `$(` before the command),
 // or `other`, which may still be the stdin of the command around it (`< /dev/stdin`, `< "$f"`).
 // `input` holds the heredoc and here-string bodies the command reads; `outputs` the files it redirects output to.
 export type Simple = {
@@ -27,7 +27,7 @@ export type Simple = {
   fed?: string[]
   joined?: boolean
   script?: string
-  stdin?: 'file' | 'process' | 'other'
+  stdin?: 'text' | 'file' | 'process' | 'other'
 }
 
 export const MAX_DEPTH = 4
@@ -70,6 +70,22 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
     dyn = false
     plain = ''
   }
+  // Ends the word before a redirect and tells whether the redirect is for stdin; `3<` and `{name}<` are not.
+  const redirectsStdin = (): boolean => {
+    if (inWord && /^\d+$/.test(cur)) {
+      const fd = cur
+      cur = ''
+      inWord = false
+      dyn = false
+      plain = ''
+      return Number(fd) === 0
+    }
+    const named = inWord && /^\{\w+\}$/.test(cur)
+    endWord()
+    return !named
+  }
+  // The number of `3<<< text` stays a word, so that the text is still read as the input of a command.
+  const otherDescriptor = (): boolean => inWord && /^\d+$/.test(cur) && Number(cur) !== 0
   // Substitutions run before the command that contains them.
   const endCmd = () => {
     endWord()
@@ -271,9 +287,11 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
       const nl = src.indexOf('\n', i)
       i = nl === -1 ? src.length : nl
     } else if (c === '<' && src.startsWith('<<<', i)) {
+      if (!otherDescriptor() && redirectsStdin()) stdin = 'text'
       i += 3
       input.push(discardWord())
     } else if (c === '<' && src.startsWith('<<', i)) {
+      if (!otherDescriptor() && redirectsStdin()) stdin = 'text'
       i += 2
       const strip = src[i] === '-'
       if (strip) i++
@@ -305,26 +323,19 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
       endCmd()
       i = end
     } else if (c === '>' || c === '<' || (c === '&' && src[i + 1] === '>')) {
-      let fd = ''
-      if (inWord && /^\d+$/.test(cur)) {
-        fd = cur
-        cur = ''
-        inWord = false
-        dyn = false
-        plain = ''
-      } else {
-        endWord()
-      }
+      const forStdin = redirectsStdin()
       const from = i
       while (i < src.length && (src[i] === '>' || src[i] === '<' || src[i] === '&' || src[i] === '|')) i++
       const op = src.slice(from, i)
       while (isSpace(src[i] ?? '')) i++
       const start = i
       const target = discardWord()
-      if ((op === '<' || op === '<&') && (fd === '' || fd === '0')) {
+      // `<&0` changes nothing.
+      if ((op === '<' || (op === '<&' && target !== '0')) && forStdin) {
         const raw = src.slice(start, i)
+        const name = raw.replace(/\\\n/g, '').replace(/["'\\]/g, '')
         if (src.startsWith('<(', start)) stdin = 'process'
-        else if (op === '<&' || /[$`*?[{]/.test(raw) || /(?:^|\/)(?:stdin|fd\/\d+)$/.test(raw.replace(/["'\\]/g, ''))) stdin = 'other'
+        else if (op === '<&' || /[$`*?[{]/.test(raw) || (/^\/+(?:dev|proc)\/|(?:^|\/)(?:stdin|fd\/\d+)$/.test(name) && name !== '/dev/null')) stdin = 'other'
         else stdin = 'file'
       }
       // `>&2` and `2>&1` duplicate a descriptor rather than open a file.

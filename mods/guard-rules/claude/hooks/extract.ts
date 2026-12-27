@@ -425,7 +425,7 @@ function nextOp(w: Walk, idx: number): string {
 
 // A redirect that certainly replaces the stdin of the groups around the command.
 function replacesStdin(cmd: Simple): boolean {
-  return cmd.stdin === 'file' || cmd.stdin === 'process'
+  return cmd.stdin !== undefined && cmd.stdin !== 'other'
 }
 
 // What a pipeline stage may pass on from the stdin of the stages before it.
@@ -446,8 +446,7 @@ function previousStage(w: Walk, idx: number): string[] {
 // first redirect or pipe, which replaces what lies further out.
 function inheritedWords(w: Walk, idx: number): string[] {
   const own = w.queue[idx]!
-  // A repeated loop body stands outside its loop; the first copy is checked in place.
-  if (own.input || replacesStdin(own) || own.again) return []
+  if (replacesStdin(own)) return []
   if (own.op === '$(') {
     // A substitution shares the stdin of the command that holds it, which follows it in the queue.
     let owner = idx
@@ -470,16 +469,20 @@ function inheritedWords(w: Walk, idx: number): string[] {
   const execs: string[][] = [[]]
   // Groups that closed before the command, with the exec words they leave behind unless `forked`.
   const closed: { forked: boolean; words: string[] }[] = []
+  // A repeated loop body stands after its loop. Its first copy is checked in place, so only the exec words that the
+  // loop leaves for the next round count here.
+  let loopWords: string[] | undefined
   const ownGroup = CLOSERS.has(own.argv[0] ?? '')
-  for (let j = idx; j >= 0; j--) {
+  for (let j = idx; j >= 0 && !loopWords; j--) {
     const cmd = w.queue[j]!
-    if (j !== idx && skip(cmd)) continue
+    if ((j !== idx || own.again) && skip(cmd)) continue
     if (!inside(cmd)) break
     if (j !== idx && cmd.argv.at(-1) === 'exec' && groupWords(cmd).length === cmd.argv.length - 1 && cmd.input && (!piped(cmd) || opensGroup(cmd)) && !forked(j) && !(cmd.script ?? '').slice(script.length).includes('s')) {
       (closed.at(-1)?.words ?? execs.at(-1)!).push(...cmd.input)
     }
     const opens = (fromPipe: boolean): boolean => {
       const group = closed.pop()
+      if (group && own.again && !closed.length) loopWords = group.words
       if (!group) {
         openers.push({ piped: fromPipe, j })
         execs.push([])
@@ -492,7 +495,7 @@ function inheritedWords(w: Walk, idx: number): string[] {
     }
     for (const [k, word] of groupWords(cmd).toReversed().entries()) {
       // The shell restores its stdin after a group with a redirect of its own.
-      if (CLOSERS.has(word)) closed.push({ forked: forked(j) || (k === 0 && !!(cmd.input || cmd.stdin)), words: [] })
+      if (CLOSERS.has(word)) closed.push({ forked: forked(j) || (k === 0 && !!cmd.stdin), words: [] })
       else if (OPENERS.has(word) && opens(piped(cmd) && !groupWords(cmd).slice(0, -k - 1).some((a) => OPENERS.has(a))) && j !== idx) return []
     }
     if (cmd.joined) continue
@@ -502,8 +505,11 @@ function inheritedWords(w: Walk, idx: number): string[] {
     }
   }
 
-  // What the end of each enclosing group redirects to its stdin: a heredoc, a here-string, `< file` or `< <(...)`.
-  const redirects: (string[] | undefined)[] = []
+  if (own.again) return loopWords ?? []
+
+  // What the end of each enclosing group redirects: a heredoc, a here-string, `< file` or `< <(...)`. Text on another
+  // descriptor (`3<<< text`) counts, but does not replace the stdin of the groups further out.
+  const redirects: { words: string[]; replaces: boolean }[] = []
   let opened = 0
   for (let j = idx + 1; j < w.queue.length && redirects.length < openers.length; j++) {
     const cmd = w.queue[j]!
@@ -514,13 +520,9 @@ function inheritedWords(w: Walk, idx: number): string[] {
         opened--
         return
       }
-      if (!last || (!cmd.input && !replacesStdin(cmd))) {
-        redirects.push(undefined)
-        return
-      }
-      const words = [...(cmd.input ?? [])]
-      if (cmd.stdin === 'process') for (let k = j - 1; k > idx && w.queue[k]!.op === '$('; k--) words.push(...outputWords(w.queue[k]!))
-      redirects.push(words)
+      const words = last ? [...(cmd.input ?? [])] : []
+      if (last && cmd.stdin === 'process') for (let k = j - 1; k > idx && w.queue[k]!.op === '$('; k--) words.push(...outputWords(w.queue[k]!))
+      redirects.push({ words, replaces: last && replacesStdin(cmd) })
     }
     if (!cmd.joined) for (let k = 0; k < cmd.op.length; k++) {
       if (cmd.op[k] === '(') opened++
@@ -537,7 +539,8 @@ function inheritedWords(w: Walk, idx: number): string[] {
   for (const [k, opener] of openers.entries()) {
     words.push(...execs[k]!)
     const redirect = redirects[k]
-    if (redirect) return [...words, ...redirect]
+    words.push(...(redirect?.words ?? []))
+    if (redirect?.replaces) return words
     // A pipe into a group is also the first command's own pipe, which its caller reads.
     if (opener.piped) return [...words, ...(opener.j === idx ? [] : pipedWords(w, { cmd: w.queue[opener.j]!, idx: opener.j })), ...previousStage(w, opener.j)]
   }
