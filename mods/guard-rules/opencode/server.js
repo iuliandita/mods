@@ -1209,7 +1209,7 @@ function tokenize(src, depth = 0) {
         process2 = true;
       const raw = src.slice(start, i);
       const name = raw.replace(/\\\n/g, "").replace(/["'\\]/g, "");
-      if ((op === "<" || (op === "<&" || op === ">&" && zero) && name !== "0") && forStdin) {
+      if ((op === "<" || (op === "<&" || op === ">&" && zero) && !/^\$?0+$/.test(name)) && forStdin) {
         if (src.startsWith("<(", start))
           stdin = "process";
         else if (op.endsWith("&"))
@@ -2388,6 +2388,7 @@ function sshCommandOptions(w, s) {
   }
 }
 function sshIgnoresStdin(s) {
+  let configured = false;
   for (let i = 1;i < s.argv.length; i++) {
     const a = s.argv[i];
     if (s.dyn[i] || !/^-[A-Za-z0-9]/.test(a))
@@ -2400,8 +2401,13 @@ function sshIgnoresStdin(s) {
       return true;
     if (!SSH_VALUE_OPTS.has(letters[end]))
       return false;
-    if (end === letters.length - 1)
-      i++;
+    const joined = end < letters.length - 1;
+    const value = joined ? letters.slice(end + 1).join("") : s.argv[++i] ?? "";
+    if (letters[end] === "o" && !configured && /^\s*stdinnull\b/i.test(value)) {
+      if (!s.dyn[i] && /^\s*stdinnull(?:\s*=\s*|\s+)(?:yes|true)\s*$/i.test(value))
+        return true;
+      configured = true;
+    }
   }
   return false;
 }

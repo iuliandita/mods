@@ -625,8 +625,10 @@ function sshCommandOptions(w: Walk, s: Step): void {
   }
 }
 
-// `ssh -n` and `ssh -f` read /dev/null instead of stdin. Only options before the host count.
+// `ssh -n`, `ssh -f` and `ssh -o StdinNull=yes` read /dev/null instead of stdin. Only options before the host count, and
+// ssh keeps the first `StdinNull`.
 function sshIgnoresStdin(s: Step): boolean {
+  let configured = false
   for (let i = 1; i < s.argv.length; i++) {
     const a = s.argv[i]!
     if (s.dyn[i] || !/^-[A-Za-z0-9]/.test(a)) return false
@@ -635,7 +637,12 @@ function sshIgnoresStdin(s: Step): boolean {
     if (end === -1) continue
     if (letters[end] === 'n' || letters[end] === 'f') return true
     if (!SSH_VALUE_OPTS.has(letters[end]!)) return false
-    if (end === letters.length - 1) i++
+    const joined = end < letters.length - 1
+    const value = joined ? letters.slice(end + 1).join('') : s.argv[++i] ?? ''
+    if (letters[end] === 'o' && !configured && /^\s*stdinnull\b/i.test(value)) {
+      if (!s.dyn[i] && /^\s*stdinnull(?:\s*=\s*|\s+)(?:yes|true)\s*$/i.test(value)) return true
+      configured = true
+    }
   }
   return false
 }
