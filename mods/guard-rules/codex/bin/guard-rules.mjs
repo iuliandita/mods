@@ -743,17 +743,26 @@ var EXPANDS = /[A-Za-z_{0-9@*#?$!-]/;
 function isPattern(plain) {
   return /[*?]/.test(plain) || /\[[^\]]*\]/.test(plain) || /\{[^{}]*(?:,|\.\.)[^{}]*\}/.test(plain);
 }
+var REDIRECT_MARK = "\x00< ";
 function tokenize(src, depth = 0) {
   const cmds = [];
   const opaque = [];
   let input = [];
   let outputs = [];
+  let stdin;
+  let process2 = false;
+  let own = false;
+  const setStdin = (kind) => {
+    if (stdin !== "copy" && (stdin !== "other" || kind === "copy"))
+      stdin = kind;
+  };
   let words = [];
   let wdyn = [];
   let dyn = false;
   let plain = "";
+  let quoted = false;
   let nested = [];
-  let ok = true;
+  let ok = !src.includes("\x00");
   let cur = "";
   let inWord = false;
   let i = 0;
@@ -768,16 +777,37 @@ function tokenize(src, depth = 0) {
     }
     dyn = false;
     plain = "";
+    quoted = false;
   };
+  const isDescriptor = () => inWord && /^\d+$/.test(cur) && !quoted;
+  const redirectsStdin = () => {
+    if (isDescriptor()) {
+      const fd = cur;
+      cur = "";
+      inWord = false;
+      dyn = false;
+      plain = "";
+      return Number(fd) === 0;
+    }
+    const named = inWord && !quoted && /^\{[A-Za-z_].*\}$/s.test(cur);
+    endWord();
+    return !named;
+  };
+  const otherDescriptor = () => isDescriptor() && Number(cur) !== 0;
   const endCmd = () => {
     endWord();
+    if (stdin && own)
+      stdin = "copy";
     cmds.push(...nested.map((c) => ({ ...c, op: "$(" })));
     nested = [];
-    if (words.length || outputs.length) {
+    const fed = input.length > 0 || pending.some((hd) => hd.owner === input);
+    if (words.length || outputs.length || (fed || stdin || process2) && sep.endsWith(")")) {
       cmds.push({
         ...toSimple(words, wdyn, sep),
-        ...input.length || pending.some((hd) => hd.owner === input) ? { input } : {},
-        ...outputs.length ? { outputs } : {}
+        ...fed ? { input } : {},
+        ...outputs.length ? { outputs } : {},
+        ...stdin ? { stdin } : {},
+        ...process2 ? { process: process2 } : {}
       });
       sep = "";
     }
@@ -785,6 +815,9 @@ function tokenize(src, depth = 0) {
     wdyn = [];
     input = [];
     outputs = [];
+    stdin = undefined;
+    process2 = false;
+    own = false;
   };
   const sub = (inner) => {
     if (depth >= MAX_DEPTH) {
@@ -836,11 +869,13 @@ function tokenize(src, depth = 0) {
       } else if (i + 1 < src.length) {
         cur += src[i + 1];
         inWord = true;
+        quoted = true;
         i += 2;
       } else {
         i++;
       }
     } else if (c === "'") {
+      quoted = true;
       const close = src.indexOf("'", i + 1);
       inWord = true;
       if (close === -1) {
@@ -852,6 +887,7 @@ function tokenize(src, depth = 0) {
         i = close + 1;
       }
     } else if (c === "$" && src[i + 1] === "'") {
+      quoted = true;
       const r = readAnsiC(src, i);
       inWord = true;
       cur += r.text;
@@ -862,6 +898,7 @@ function tokenize(src, depth = 0) {
         i = r.next;
       }
     } else if (c === '"') {
+      quoted = true;
       const end = skipDouble(src, i);
       inWord = true;
       if (end === -1) {
@@ -927,16 +964,15 @@ function tokenize(src, depth = 0) {
   const discardWord = () => {
     while (isSpace(src[i] ?? ""))
       i++;
-    const keep = { cur, inWord, dyn, plain };
+    const keep = { cur, inWord, dyn, plain, quoted };
     cur = "";
     inWord = false;
-    const from = i;
     while (i < src.length && !isWordEnd(src[i])) {
       if (!part())
-        i++;
+        cur += src[i++];
     }
-    const text = cur || src.slice(from, i);
-    ({ cur, inWord, dyn, plain } = keep);
+    const text = cur;
+    ({ cur, inWord, dyn, plain, quoted } = keep);
     return text;
   };
   while (i < src.length) {
@@ -972,9 +1008,13 @@ function tokenize(src, depth = 0) {
 `, i);
       i = nl === -1 ? src.length : nl;
     } else if (c === "<" && src.startsWith("<<<", i)) {
+      const forStdin = !otherDescriptor() && redirectsStdin();
       i += 3;
+      if (forStdin)
+        setStdin("text");
       input.push(discardWord());
     } else if (c === "<" && src.startsWith("<<", i)) {
+      const forStdin = !otherDescriptor() && redirectsStdin();
       i += 2;
       const strip = src[i] === "-";
       if (strip)
@@ -983,6 +1023,8 @@ function tokenize(src, depth = 0) {
         i++;
       const word = readWord(src, i);
       pending.push({ delim: word.text, strip, quoted: /["'\\]/.test(src.slice(i, word.next)), owner: input });
+      if (forStdin)
+        setStdin("text");
       i = word.next;
     } else if ((c === "<" || c === ">") && src[i + 1] === "(") {
       const end = skipSubst(src, i + 1);
@@ -1008,19 +1050,34 @@ function tokenize(src, depth = 0) {
       endCmd();
       i = end;
     } else if (c === ">" || c === "<" || c === "&" && src[i + 1] === ">") {
-      if (inWord && /^\d+$/.test(cur)) {
-        cur = "";
-        inWord = false;
-        dyn = false;
-        plain = "";
-      } else {
-        endWord();
-      }
+      const zero = isDescriptor() && Number(cur) === 0;
+      const forStdin = redirectsStdin();
       const from = i;
       while (i < src.length && (src[i] === ">" || src[i] === "<" || src[i] === "&" || src[i] === "|"))
         i++;
       const op = src.slice(from, i);
+      while (isSpace(src[i] ?? ""))
+        i++;
+      const start = i;
       const target = discardWord();
+      if ((op === "<" || op === "<>") && src.startsWith("<(", start)) {
+        process2 = true;
+        cur = REDIRECT_MARK;
+      }
+      const raw = src.slice(start, i);
+      const name = raw.replace(/\\\n/g, "").replace(/["'\\]/g, "");
+      if ((op === "<" || op === "<>" || op === "<&" || zero && op.startsWith(">")) && forStdin) {
+        if (op.endsWith("&") && /^(?:\$(?=['"]))?['"\\]*0['"\\0]*$/.test(raw.replace(/\\\n/g, "")))
+          own = true;
+        else if (src.startsWith("<(", start))
+          setStdin("process");
+        else if (op.endsWith("&"))
+          setStdin(name === "-" ? "null" : "copy");
+        else if (/[$`*?[{]/.test(raw) || /^\/+(?:dev|proc)\/|(?:^|\/)(?:stdin|fd\/\d+)$/.test(name) && name !== "/dev/null")
+          setStdin("other");
+        else
+          setStdin(name === "/dev/null" ? "null" : "file");
+      }
       if (op.includes(">") && !(op.endsWith("&") && /^(?:\d+|-)$/.test(target)))
         outputs.push(target);
     } else if (SEPARATORS.has(c)) {
@@ -1653,6 +1710,15 @@ var STRUCTURES = {
 };
 var FLOW_HEADS = new Set(["[", "[[", "test", "for", "true", "false", ":"]);
 var SINGLE_PIPE = /(?:^|[^|])\|(?:[^|]|$)/;
+var OPENERS = new Set(["{", "if", "while", "until", "for", "select", "case"]);
+var CLOSERS = new Set(["}", "fi", "done", "esac"]);
+var STRAIGHT_WORDS = new Set(["{", "do", "then", "else"]);
+var GROUP_WORDS = new Set([...OPENERS, ...CLOSERS, "do", "then", "else", "elif", "!", "time"]);
+var NO_WORDS = [];
+var NO_STDIN = new Set(["echo", "printf", "true", ":", "pwd", "ls"]);
+var STDIN_ARGUMENT = /(?:^|=)-$|^-[A-Za-z]-$|stdin|^-(?:i|it|ti)$|^-(?:exec|ok|files0-from)|^(?:ssh|console)$/;
+var STDIN_ON_REQUEST = new Set(["date", "find", "gh", "glab", "tea", "fj", ...INFRA_TOOLS]);
+var GIT_NO_STDIN = new Set(["add", "branch", "checkout", "clone", "describe", "diff", "fetch", "log", "ls-files", "ls-remote", "ls-tree", "merge", "merge-base", "pull", "push", "remote", "restore", "rev-parse", "show", "stash", "status", "switch", "tag", "worktree"]);
 var SINGLE_AMP = /(?:^|[^&])&(?:[^&]|$)/;
 var MAX_FANOUT = 16;
 var MAX_QUEUE = 4000;
@@ -1723,11 +1789,43 @@ function expandLoop(w, cmd, idx) {
     w.loops.push(idx);
   if (raw !== "done" || !w.loops.length)
     return;
-  const start = w.loops.pop();
-  if (!cmd.again && w.queue.length < MAX_QUEUE)
-    w.queue.splice(idx + 1, 0, ...w.queue.slice(start, idx + 1).map((c, i) => ({ ...c, op: i === 0 ? ";" : c.op, again: true })));
-  else if (!cmd.again)
+  const body = w.loops.pop();
+  let start = body;
+  const opener = conditionStart(w, body);
+  const at = opener !== undefined && w.queue.slice(opener, idx).some((c) => c.argv.includes("exec")) ? opener : undefined;
+  const head = w.queue[at ?? start];
+  const drop = at === undefined ? 0 : head.argv.findLastIndex((a, i) => (a === "while" || a === "until") && i < groupWords(head).length) + 1;
+  if (at !== undefined)
+    start = at;
+  const lead = start;
+  while (start > 0 && isSub(w.queue[start - 1], head.script))
+    start--;
+  if (cmd.again || cmd.replay)
+    return;
+  if (w.queue.length < MAX_QUEUE)
+    w.queue.splice(idx + 1, 0, ...w.queue.slice(start, idx + 1).map((c, i) => ({
+      ...c,
+      again: true,
+      ...start + i < body ? { reread: true } : {},
+      ...i === lead - start ? { op: ";", argv: c.argv.slice(drop), ...c.dyn ? { dyn: c.dyn.slice(drop) } : {} } : {}
+    })));
+  else
     mark(w, "a loop too large to follow");
+}
+function conditionStart(w, idx) {
+  let depth = 1;
+  for (let j = idx - 1;j >= 0; j--) {
+    const cmd = w.queue[j];
+    if (cmd.again !== w.queue[idx].again || (cmd.script ?? "") !== (w.queue[idx].script ?? "") || isSub(cmd, cmd.script))
+      continue;
+    for (const word of [...groupWords(cmd)].reverse()) {
+      if (CLOSERS.has(word))
+        depth++;
+      else if (OPENERS.has(word) && !--depth)
+        return word === "while" || word === "until" ? j : undefined;
+    }
+  }
+  return;
 }
 function flowOf(w, cmd, idx) {
   const u = unwrap(cmd);
@@ -1825,12 +1923,12 @@ function inlineScript(w, s) {
     if (argv[1] === "exec") {
       const separator = argv[2] === "--scrub" ? 3 : 2;
       if (argv[separator] === "--" && argv[separator + 1] !== undefined)
-        script = argv.slice(from = separator + 1).join(" ");
+        script = argv.slice(from = separator + 1).filter((a) => !isProcessRedirect(a)).join(" ");
       else
         mark(w, "a secret-box exec without a script");
     }
   } else if (name === "eval") {
-    script = argv.slice(from = 1).join(" ");
+    script = argv.slice(from = 1).filter((a) => !isProcessRedirect(a)).join(" ");
   } else {
     const r = shellScript(argv);
     if (!r.ok)
@@ -1847,7 +1945,7 @@ function inlineScript(w, s) {
   }
   if (script === undefined)
     return;
-  if (s.dyn.slice(from).some(Boolean)) {
+  if (argv.some((a, i) => i >= from && s.dyn[i] && !isProcessRedirect(a))) {
     mark(w, `a ${name} script ${DYNAMIC}`);
     return;
   }
@@ -1862,7 +1960,10 @@ function inlineScript(w, s) {
     mark(w, why);
   const outer = u.assigns;
   const drop = { unset: [...u.unset], clear: u.clear || resetsInfraEnv(s), chdir: u.chdir, loaded: u.loaded };
-  w.queue.splice(s.idx + 1, 0, ...inner.cmds.map((c) => ({ ...c, op: c.op === "" ? s.cmd.op : c.op, ...c.argv.length ? { assigns: { ...outer, ...c.assigns }, ...drop } : {} })));
+  const fed = stdinWords(w, s);
+  const path = `${s.cmd.script ?? ""}${name === "eval" ? "e" : "s"}${s.idx}/`;
+  const subs = isSub(s.cmd, s.cmd.script) ? path : s.cmd.subs;
+  w.queue.splice(s.idx + 1, 0, ...inner.cmds.map((c) => ({ ...c, op: c.op === "" ? s.cmd.op : c.op, ...c.op === "" ? { joined: true } : {}, ...fed.length ? { fed } : {}, script: path, ...s.cmd.again || s.cmd.replay ? { replay: true } : {}, ...s.cmd.reread ? { reread: true } : {}, ...subs ? { subs } : {}, ...c.argv.length ? { assigns: { ...outer, ...c.assigns }, ...drop } : {} })));
 }
 function markSwitch(w, s) {
   const words = s.argv.slice(1);
@@ -1938,36 +2039,379 @@ function sedFileSlots(s) {
   }
   return !scripts.length || scripts.some((script) => script.includes("e")) ? null : files;
 }
+function outputWords(cmd) {
+  const u = unwrap(cmd);
+  const name = basename(u.argv[0] ?? "");
+  const modeled = name === "git" || name === "gh" || name === "glab" || name === "tea" || name === "fj" || INFRA_TOOLS.has(name);
+  return [...u.argv.slice(modeled ? 1 : 0), ...Object.values(u.assigns), ...cmd.input ?? []];
+}
+function isSub(cmd, reader = "") {
+  return cmd.op === "$(" && !cmd.joined || (cmd.subs ?? "").length > reader.length;
+}
+var repeats = (cmd, reader) => !!(cmd.again || cmd.replay) && !(reader.again || reader.replay);
 function pipedWords(w, s) {
   const words = [];
   let cmd = s.cmd;
   let idx = s.idx;
   if (cmd.op === "$(") {
-    while (idx > 0 && w.queue[idx - 1].op === "$(")
+    const nestedAt = (k) => w.queue[k].op === "$(" || !!w.queue[k].subs;
+    while (idx > 0 && nestedAt(idx - 1))
       idx--;
-    while (idx < w.queue.length - 1 && w.queue[idx].op === "$(") {
+    while (idx < w.queue.length - 1 && nestedAt(idx)) {
       const nested = w.queue[idx++];
       words.push(...nested.argv, ...Object.values(nested.assigns), ...nested.input ?? []);
     }
     cmd = w.queue[idx];
     words.push(...cmd.input ?? []);
   }
-  while (SINGLE_PIPE.test(cmd.op)) {
+  const reader = cmd;
+  let { op } = cmd;
+  while (SINGLE_PIPE.test(op)) {
     do {
       idx--;
-    } while (idx >= 0 && w.queue[idx].op === "$(");
+    } while (idx >= 0 && (isSub(w.queue[idx], reader.script) || repeats(w.queue[idx], reader)));
     if (idx < 0)
       break;
-    cmd = w.queue[idx];
-    if (cmd.argv[0] === "}" || cmd.argv[0] === "fi" || cmd.argv[0] === "done" || w.queue[idx + 1].op.includes(")")) {
-      return w.queue.flatMap((c) => [...c.argv, ...Object.values(c.assigns), ...c.input ?? []]);
+    const inner = op.includes(")") ? [] : scriptEntries(w, idx, reader);
+    if (inner.length) {
+      const open = inner.some((c) => CLOSERS.has(c.argv[0] ?? "") || c.op.includes(")") || c.dyn?.some(Boolean));
+      if (open)
+        return [...words, ...earlierWords(w, idx)];
+      words.push(...inner.flatMap(outputWords));
+      idx -= inner.length;
+      words.push(...scriptArguments(w.queue[idx]));
+      op = w.queue[idx].op;
+      continue;
     }
-    const u = unwrap(cmd);
-    const name = basename(u.argv[0] ?? "");
-    const modeled = name === "git" || name === "gh" || name === "glab" || name === "tea" || name === "fj" || INFRA_TOOLS.has(name);
-    words.push(...u.argv.slice(modeled ? 1 : 0), ...Object.values(u.assigns), ...cmd.input ?? []);
+    const stage = pipeStage(w, idx, op, reader);
+    if (!stage)
+      return w.queue.flatMap(literalWords);
+    if (stage.grouped)
+      return [...words, ...earlierWords(w, idx)];
+    words.push(...outputWords(w.queue[idx]));
+    idx = stage.start;
+    op = stage.op;
   }
   return words;
+}
+var literalWords = (cmd) => [...cmd.argv, ...Object.values(cmd.assigns), ...cmd.input ?? []];
+function earlierWords(w, idx) {
+  return w.queue.slice(0, idx + 1).flatMap((cmd, k) => {
+    const next = w.queue[k + 1];
+    const followed = next?.joined && (next.script ?? "").length > (cmd.script ?? "").length;
+    return followed ? [...scriptArguments(cmd), ...Object.values(cmd.assigns), ...cmd.input ?? []] : literalWords(cmd);
+  });
+}
+function pipeStage(w, idx, op, reader) {
+  const script = reader.script ?? "";
+  let depth = [...op.split("|")[0]].filter((c) => c === ")").length;
+  for (let j = idx;j >= 0; j--) {
+    const cmd = w.queue[j];
+    if (isSub(cmd, script) || repeats(cmd, reader) || (cmd.script ?? "").length > script.length)
+      continue;
+    if ((cmd.script ?? "") !== script)
+      return;
+    const group = groupWords(cmd);
+    for (let k = group.length - 1;k >= 0; k--) {
+      if (CLOSERS.has(group[k]))
+        depth++;
+      else if (OPENERS.has(group[k]) && depth && !--depth) {
+        return { start: j, op: group.slice(0, k).some((a) => OPENERS.has(a)) ? "" : cmd.op, grouped: true };
+      }
+    }
+    if (!depth && !(cmd.op.endsWith(")") && cmd.argv.every(isDescriptorWord)))
+      return { start: j, op: cmd.op, grouped: false };
+    if (cmd.joined)
+      return;
+    for (let k = cmd.op.length - 1;k >= 0; k--) {
+      if (cmd.op[k] === ")")
+        depth++;
+      else if (cmd.op[k] === "(" && depth && !--depth)
+        return { start: j, op: cmd.op.slice(0, k).includes("(") ? "" : cmd.op.slice(0, k), grouped: true };
+    }
+  }
+  return;
+}
+function scriptEntries(w, idx, reader) {
+  const outer = reader.script ?? "";
+  const wrapper = (cmd) => /^[es]\d+\//.exec((cmd.script ?? "").slice(outer.length))?.[0];
+  const last = w.queue[idx];
+  const first = (last.script ?? "").startsWith(outer) ? wrapper(last) : undefined;
+  if (!first)
+    return [];
+  let from = idx;
+  while (from > 0 && (w.queue[from - 1].script ?? "").startsWith(outer + first))
+    from--;
+  return w.queue.slice(from, idx + 1);
+}
+function scriptArguments(wrapper) {
+  const { argv } = unwrap(wrapper);
+  if (!SHELLS.has(basename(argv[0] ?? "")))
+    return [];
+  const { at } = shellScript(argv);
+  return at === undefined ? [] : argv.slice(at + 1);
+}
+function groupWords(cmd) {
+  const end = cmd.argv.findIndex((a, i, all) => !GROUP_WORDS.has(a) && !(a === "-p" && all[i - 1] === "time" || a === "--" && /^(?:time|-p)$/.test(all[i - 1] ?? "")));
+  return end === 0 ? NO_WORDS : cmd.argv.slice(0, end === -1 ? undefined : end);
+}
+function nextOp(w, idx) {
+  let k = idx + 1;
+  while (w.queue[k] && isSub(w.queue[k], w.queue[idx].script))
+    k++;
+  return w.queue[k]?.op ?? "";
+}
+function redirectWords(w, idx, pipe = true) {
+  const cmd = w.queue[idx];
+  const words = [...cmd.input ?? []];
+  if (!cmd.process)
+    return words;
+  let passes = false;
+  let dynamic = false;
+  for (let k = idx - 1;k >= 0 && isSub(w.queue[k], cmd.script); k--) {
+    dynamic ||= !!w.queue[k].dyn?.some(Boolean);
+    const next = w.queue[k + 1];
+    if (next.joined && (next.script ?? "").length > (w.queue[k].script ?? "").length)
+      continue;
+    words.push(...outputWords(w.queue[k]));
+    passes ||= passesStdin(w, k);
+  }
+  if (dynamic)
+    words.push(...earlierWords(w, idx - 1));
+  if (passes) {
+    const stage = pipe ? pipeStage(w, idx, "", cmd) : undefined;
+    words.push(...inheritedWords(w, idx, true));
+    if (stage)
+      words.push(...pipedWords(w, { cmd: { ...w.queue[stage.start], op: stage.op }, idx: stage.start }));
+  }
+  return words;
+}
+function passesStdin(w, idx) {
+  const cmd = w.queue[idx];
+  if (CLOSERS.has(cmd.argv[0] ?? "") || nextOp(w, idx).includes(")"))
+    return true;
+  const { argv } = unwrap(cmd);
+  const name = basename(argv[0] ?? "");
+  if (name === "cat")
+    return !namesOnlyFiles(argv.slice(1));
+  const step = { name, argv, dyn: (cmd.dyn ?? []).slice(-argv.length) };
+  if (awkIgnoresStdin(step) || name === "ssh" && sshIgnoresStdin(step))
+    return false;
+  if (STDIN_ON_REQUEST.has(name) || name === "git" && GIT_NO_STDIN.has(argv[argv[1] === "-C" ? 3 : 1] ?? "")) {
+    return argv.some((a) => STDIN_ARGUMENT.test(a));
+  }
+  return !NO_STDIN.has(name);
+}
+function replacesStdin(cmd) {
+  return cmd.stdin === "text" || cmd.stdin === "null" || cmd.stdin === "file" || cmd.stdin === "process";
+}
+var isProcessRedirect = (word) => word.startsWith(REDIRECT_MARK);
+var isDescriptorWord = (word) => isProcessRedirect(word) || /^(?:\d+|\{[A-Za-z_]\w*(?:\[[^\]]*\])?\})$/.test(word);
+function isBareExec(cmd) {
+  const words = cmd.argv.slice(groupWords(cmd).length);
+  const at = words.findIndex((a) => a !== "command" && a !== "builtin" && a !== "--");
+  const [name, ...rest] = words.slice(at);
+  return name === "exec" && rest.every((a, i) => isDescriptorWord(a) || a === "--" && !rest.slice(0, i).includes(a));
+}
+function certainExec(w, idx, opener = false) {
+  const own = w.queue[idx];
+  const first = groupWords(own)[0];
+  if (own.joined || first !== undefined && !(opener && OPENERS.has(first)))
+    return -1;
+  let op = opener ? own.op.replace(/\(+$/, "") : own.op;
+  let onlyAnd = true;
+  for (let j = idx - 1;j >= 0; j--) {
+    const cmd = w.queue[j];
+    if (isSub(cmd, own.script))
+      continue;
+    if (!/^(?:&&|;|\n)\n*$/.test(op))
+      return -1;
+    if (!op.startsWith("&&"))
+      onlyAnd = false;
+    if ((cmd.script ?? "") !== (own.script ?? "") || cmd.again !== own.again)
+      return -1;
+    const group = groupWords(cmd);
+    if (isBareExec(cmd) && replacesStdin(cmd)) {
+      if (!onlyAnd && cmd.stdin !== "text" && cmd.stdin !== "null")
+        return -1;
+      const starts = cmd.joined || group.length ? group.every((a) => STRAIGHT_WORDS.has(a)) : /^(?:;?\n*|.*\()$/s.test(cmd.op) || onlyAnd && /^&&\n*$/.test(cmd.op);
+      return starts ? j : -1;
+    }
+    if (group.length || cmd.joined || !cmd.argv.length || cmd.dyn?.[0] || cmd.argv.some((a) => /^(?:exec|eval|source|\.)$/.test(a)))
+      return -1;
+    op = cmd.op;
+  }
+  return -1;
+}
+function previousStage(w, idx) {
+  let p = idx - 1;
+  while (p >= 0 && (isSub(w.queue[p], w.queue[idx].script) || repeats(w.queue[p], w.queue[idx])))
+    p--;
+  if (p < 0)
+    return [];
+  let from = p - Math.max(scriptEntries(w, p, w.queue[idx]).length - 1, 0);
+  while (from > 0 && isSub(w.queue[from - 1], w.queue[idx].script))
+    from--;
+  const words = [];
+  for (let k = p;k >= from; k--)
+    if (passesStdin(w, k))
+      words.push(...inheritedWords(w, k));
+  return words;
+}
+function inheritedWords(w, idx, before = false) {
+  if (w.inherited.size !== w.queue.length) {
+    w.inherited = { size: w.queue.length, words: new Map };
+    for (let j = 0;j < idx; j += 100)
+      inheritedWords(w, j);
+  }
+  const key = before ? -1 - idx : idx;
+  const known = w.inherited.words.get(key);
+  if (known)
+    return known;
+  w.inherited.words.set(key, []);
+  const words = [...new Set(findInherited(w, idx, before))];
+  w.inherited.words.set(key, words);
+  return words;
+}
+function findInherited(w, idx, before) {
+  const own = w.queue[idx];
+  const ownStdin = before ? undefined : own.stdin;
+  if (isSub(own, own.script)) {
+    let owner = idx;
+    while (owner < w.queue.length - 1 && isSub(w.queue[owner], own.script))
+      owner++;
+    return isSub(w.queue[owner], own.script) ? [] : [...w.queue[owner].input ?? [], ...inheritedWords(w, owner, true)];
+  }
+  const piped = (cmd, op = cmd.op) => !cmd.joined && SINGLE_PIPE.test(op) && !/\([^|]*$/.test(op);
+  const opensGroup = (cmd) => groupWords(cmd).some((a) => OPENERS.has(a));
+  let anySource = ownStdin === "copy";
+  const ownPipe = piped(own) && !opensGroup(own);
+  if (!before && replacesStdin(own))
+    return [...own.process ? redirectWords(w, idx, false) : [], ...ownPipe ? previousStage(w, idx) : []];
+  if (ownPipe && !anySource)
+    return previousStage(w, idx);
+  const exec = ownStdin ? -1 : certainExec(w, idx);
+  if (exec !== -1)
+    return redirectWords(w, exec);
+  const script = own.script ?? "";
+  const inside = (cmd) => (cmd.script ?? "").startsWith(script);
+  const skip = (cmd) => isSub(cmd, script) || cmd.again === true || cmd.replay === true && !own.replay;
+  const forked = (j) => SINGLE_PIPE.test(nextOp(w, j)) || SINGLE_AMP.test(nextOp(w, j));
+  const contained = (j) => {
+    let last = j;
+    let first = j;
+    for (let path = w.queue[j].script ?? "";path.length > script.length; path = path.replace(/[^/]*\/$/, "")) {
+      while ((w.queue[last + 1]?.script ?? "").startsWith(path))
+        last++;
+      while (first > 0 && (w.queue[first].script ?? "").startsWith(path))
+        first--;
+      if (forked(last) || w.queue[first].stdin)
+        return true;
+    }
+    return false;
+  };
+  const openers = [];
+  const execs = [[]];
+  const closed = [];
+  let loopWords;
+  const ownGroup = CLOSERS.has(own.argv[0] ?? "");
+  for (let j = idx;j >= 0 && !loopWords; j--) {
+    const cmd = w.queue[j];
+    if ((j !== idx || own.again) && skip(cmd))
+      continue;
+    if (!inside(cmd))
+      break;
+    if (j !== idx && isBareExec(cmd) && !forked(j) && !contained(j) && !(cmd.script ?? "").slice(script.length).includes("s")) {
+      (closed.at(-1)?.words ?? execs.at(-1)).push(...redirectWords(w, j));
+    }
+    const opens = (fromPipe) => {
+      const group = closed.pop();
+      if (group && own.again && !closed.length)
+        loopWords = group.words;
+      if (!group) {
+        openers.push({ piped: fromPipe, j });
+        execs.push([]);
+      } else if (ownGroup && !closed.length && !openers.length && fromPipe) {
+        return true;
+      } else if (!group.forked && !fromPipe) {
+        (closed.at(-1)?.words ?? execs.at(-1)).push(...group.words);
+      }
+      return false;
+    };
+    for (const [k, word] of [...groupWords(cmd)].reverse().entries()) {
+      if (CLOSERS.has(word))
+        closed.push({ forked: forked(j) || k === 0 && !!cmd.stdin, words: [] });
+      else if (OPENERS.has(word) && opens(piped(cmd) && !groupWords(cmd).slice(0, -k - 1).some((a) => OPENERS.has(a))) && j !== idx)
+        return previousStage(w, j);
+    }
+    if (cmd.joined)
+      continue;
+    for (let k = cmd.op.length - 1;k >= 0; k--) {
+      if (cmd.op[k] === ")")
+        closed.push({ forked: true, words: [] });
+      else if (cmd.op[k] === "(")
+        opens(piped(cmd, cmd.op.slice(0, k)));
+    }
+  }
+  if (own.again)
+    return loopWords ?? [];
+  const redirects = [];
+  let opened = 0;
+  for (let j = idx + 1;j < w.queue.length && redirects.length < openers.length; j++) {
+    const cmd = w.queue[j];
+    if (skip(cmd))
+      continue;
+    if (!inside(cmd))
+      break;
+    const closes = (last) => {
+      if (opened) {
+        opened--;
+        return;
+      }
+      redirects.push({ words: last ? redirectWords(w, j) : [], replaces: last && replacesStdin(cmd), copies: last && cmd.stdin === "copy", other: last && cmd.stdin === "other" });
+    };
+    if (!cmd.joined)
+      for (let k = 0;k < cmd.op.length; k++) {
+        if (cmd.op[k] === "(")
+          opened++;
+        else if (cmd.op[k] === ")")
+          closes(cmd.argv.every(isDescriptorWord) && k === cmd.op.length - 1);
+      }
+    const group = groupWords(cmd);
+    group.forEach((word, k) => {
+      if (OPENERS.has(word))
+        opened++;
+      else if (CLOSERS.has(word))
+        closes(k === group.length - 1);
+    });
+  }
+  const words = [];
+  let named = ownStdin === "other";
+  for (const [k, opener] of openers.entries()) {
+    words.push(...execs[k]);
+    const redirect = redirects[k];
+    words.push(...redirect?.words ?? []);
+    if (redirect?.copies)
+      anySource = true;
+    if (redirect?.other)
+      named = true;
+    if (opener.piped) {
+      words.push(...pipedWords(w, { cmd: w.queue[opener.j], idx: opener.j }), ...previousStage(w, opener.j));
+      if (!anySource)
+        return words;
+    }
+    if (redirect?.replaces && !anySource)
+      return words;
+    if (!anySource && !named && openers[k + 1]?.j !== opener.j) {
+      const before = certainExec(w, opener.j, true);
+      if (before !== -1)
+        return [...words, ...redirectWords(w, before)];
+    }
+  }
+  return [...words, ...execs.at(-1), ...own.fed ?? []];
+}
+function stdinWords(w, s) {
+  return [...new Set([...redirectWords(w, s.idx), ...pipedWords(w, s), ...inheritedWords(w, s.idx)])];
 }
 function followSsh(w, s) {
   if (SINGLE_PIPE.test(s.cmd.op) || s.cmd.op === "$(" || s.cmd.input?.length)
@@ -2031,11 +2475,68 @@ function sshCommandOptions(w, s) {
     }
   }
 }
+function sshIgnoresStdin(s) {
+  let host = false;
+  let configured = false;
+  for (let i = 1;i < s.argv.length; i++) {
+    const a = s.argv[i];
+    if (s.dyn[i])
+      return false;
+    if (!a.startsWith("-")) {
+      if (host)
+        return false;
+      host = true;
+      continue;
+    }
+    const letters = [...a.slice(1)];
+    const end = letters.findIndex((c) => c === "n" || c === "f" || !SSH_FLAG_OPTS.has(c));
+    if (end === -1)
+      continue;
+    if (letters[end] === "n" || letters[end] === "f")
+      return true;
+    if (!SSH_VALUE_OPTS.has(letters[end]))
+      return false;
+    const value = end < letters.length - 1 ? letters.slice(end + 1).join("") : s.argv[++i] ?? "";
+    if (letters[end] !== "o" || configured)
+      continue;
+    if (!s.dyn[i] && /^\s*stdinnull(?:\s*=\s*|\s+)(["']?)(?:yes|true)\1\s*$/i.test(value))
+      return true;
+    configured = s.dyn[i] === true || /stdinnull/i.test(value);
+  }
+  return false;
+}
+function awkIgnoresStdin(s) {
+  if (!/^[gm]?awk$/.test(s.name) || s.dyn.some(Boolean))
+    return false;
+  let i = 1;
+  for (;i < s.argv.length && s.argv[i].startsWith("-"); i++) {
+    const a = s.argv[i];
+    if (a === "--") {
+      i++;
+      break;
+    }
+    if (a === "-F" || a === "-v")
+      i++;
+    else if (!/^-[Fv]/.test(a))
+      return false;
+  }
+  if (/[|@]|getline|system|SYMTAB|FUNCTAB|ARG[CV]|\/(?:dev|proc)\//.test(s.argv[i] ?? ""))
+    return false;
+  return namesOnlyFiles(s.argv.slice(i + 1));
+}
+function namesOnlyFiles(files) {
+  return files.length > 0 && files.every((a) => /^[\w./~][\w./~+-]*$/.test(a) && !/^\d+$/.test(a) && (a === "/dev/null" || !/(?:^|\/)(?:dev|proc|fd|stdin)(?:\/|$)/.test(a)));
+}
 function markOpaque(w, s) {
   sshCommandOptions(w, s);
   if (s.u.clear || s.u.unset.has("PATH"))
     mark(w, "a cleared PATH for an unmodeled command");
   const bare = s.argv[0] === s.name;
+  if (s.name === "ssh") {
+    const fed = sshIgnoresStdin(s) ? [] : toolWords(inheritedWords(w, s.idx).join(" "), { shells: true });
+    if (fed.length)
+      w.local.push({ why: `ssh with ${fed.join(", ")} in the input of the group, loop or script around it`, tools: fed });
+  }
   if (bare && s.name === "ssh" && followSsh(w, s))
     return;
   const executableOption = s.name === "rg" ? s.argv.some((a) => a === "--pre" || a.startsWith("--pre=")) : s.name === "man" && s.argv.slice(1).some((a) => /^-[^-]*[PH]|^--(?:pager|html)(?:=|$)/.test(a));
@@ -2057,7 +2558,7 @@ function markOpaque(w, s) {
   });
   if (!PLAIN_WORD.test(s.argv[0]))
     words.push(s.argv[0]);
-  const input = s.name === "sed" && sedFiles !== null ? [] : [...s.cmd.input ?? [], ...executor ? pipedWords(w, s) : []];
+  const input = s.name === "sed" && sedFiles !== null ? [] : [...s.cmd.input ?? [], ...executor ? pipedWords(w, s) : [], ...executor && s.name !== "ssh" && !awkIgnoresStdin(s) ? inheritedWords(w, s.idx) : []];
   const tools = toolWords([...words, ...input].join(" "), { shells: true });
   if (tools.length)
     w.local.push({ why: `${s.name} with ${tools.join(", ")} among its words`, tools });
@@ -2077,7 +2578,8 @@ function extractCalls(src, startDir, home) {
     loops: [],
     kube: false,
     workspace: false,
-    written: new Set
+    written: new Set,
+    inherited: { size: 0, words: new Map }
   };
   if (!first.ok)
     mark(w, "a quote or substitution that does not close, or nesting deeper than 4");
@@ -2090,7 +2592,15 @@ function extractCalls(src, startDir, home) {
       mark(w, "too many commands to follow");
       break;
     }
-    advance(w, cmd);
+    if (cmd.reread) {
+      const s = flowOf(w, cmd, idx);
+      if (SHELLS.has(s.name) || s.name === "eval" || s.name === "secret-box")
+        inlineScript(w, s);
+      else if (s.argv.length && !s.dyn[0] && !TOOLS.includes(s.name))
+        markOpaque(w, s);
+      continue;
+    }
+    advance(w, cmd.again && w.queue[idx - 1]?.reread ? { ...cmd, op: ";" } : cmd);
     expandLoop(w, cmd, idx);
     w.st.proc.step(w.chain);
     const s = flowOf(w, cmd, idx);

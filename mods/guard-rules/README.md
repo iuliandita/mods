@@ -112,7 +112,7 @@ settings, never in a repository.
 | `modeIdentity` | `on` | same; does nothing until `identityRules` is set |
 | `modeContext` | `on` | same; covers `kubectl`, `helm`, `terraform` and `tofu` |
 | `modeSelfKill` | `on` | same; covers `pkill -f` patterns that match the shell running the command, and killing the pids of such a `pgrep -f` |
-| `modeUnparsed` | `dry` | `dry` lets a command the guard cannot read run with a warning, `on` blocks it (with the inherited modes), `off` disables only parser findings; `ask` requests permission for enforced parser findings on Claude Code. Codex and OpenCode treat `ask` as `on` |
+| `modeUnparsed` | `dry` | `dry` lets a command the guard cannot read run with a warning, `on` blocks it (with the inherited modes), `off` disables only parser findings; `ask` requests permission for enforced parser findings on Claude Code, and denies them in a call another plugin makes. Codex and OpenCode treat `ask` as `on` |
 
 Invalid options deny git and GitHub writes until fixed, so a typo cannot silently turn a rule off.
 
@@ -222,9 +222,12 @@ unresolved directory change, including `git -C "$X"`, uses the active git-side m
 lookup and configuration findings still deny when enforced. Other permission gates can still deny;
 an allow from another gate does not remove this request. A failed permission check denies.
 
-Unanswered requests deny. A real headless `claude -p` probe on 2.1.312 denied in default, `acceptEdits`,
-`plan`, `dontAsk` and `bypassPermissions` modes, even with Bash allowed. The probe used an isolated
-config and dropped the prompt before a model request. Interactive approval and prompt timeout behavior
+`ask` covers the calls the model makes. Claude Code asks nobody about a call another plugin makes through
+`$.tool.call`, and newer versions run it, so the guard denies an unparsed one.
+
+Unanswered requests deny. Real headless `claude -p` probes on 2.1.319 and 2.1.358 denied in default, `acceptEdits`,
+`plan`, `dontAsk` and `bypassPermissions` modes, even with Bash allowed. The probes used an isolated
+config and a local stand-in for the model. Interactive approval and prompt timeout behavior
 were not exercised. This opt-in trusts the person approving shell syntax the guard cannot inspect.
 
 The model cannot approve its own exception. Type the command yourself with the `!` prefix in Claude
@@ -258,7 +261,7 @@ Unparsed findings in this list warn by default and block with `modeUnparsed=on`.
   PATH references in arithmetic are conservative too;
   clearing the environment before a data command (`env -i ls terraform`) disables its exemption.
 - An input executor receiving group output: braces, `if`/`fi`, loop/`done` and subshell producers conservatively check
-  the whole enclosing command's literal words, so unrelated tool names can also trigger a finding.
+  every literal word of the command up to the end of the group, so unrelated tool names can also trigger a finding.
 - A `sed` command with unsupported options or an `e` anywhere in its script, even harmless text
   such as `sed -e s/name/title/ docs/git`. All its words stay checked; see the [supported options](docs/limits.md).
 - A fixture or search containing attribution text in the same shell call as a message-bearing

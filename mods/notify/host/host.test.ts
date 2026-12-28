@@ -265,13 +265,13 @@ test('built OpenCode bundle uses Node SQLite read-only and fails open without it
   `
   for (const unavailable of [false, true]) {
     const out = execFileSync('node', [...(unavailable ? ['--no-experimental-sqlite'] : []), '--input-type=module', '-e', script,
-      pathToFileURL(join(import.meta.dir, '../opencode/server.js')).href, fixture.base, options], { encoding: 'utf8', timeout: 2_000 })
+      pathToFileURL(join(import.meta.dir, '../opencode/server.js')).href, fixture.base, options], { encoding: 'utf8', timeout: 15_000 })
     const result = JSON.parse(out)
     expect(result.runs).toEqual(unavailable ? ['Finished', 'Finished', 'Finished'] : ['Finished'])
     expect(result.elapsed).toBeLessThan(750)
   }
   expect(readFileSync(fixture.path)).toEqual(before)
-})
+}, 40_000) // a busy runner can take seconds to start node; elapsed above is the real limit
 
 test('codex: child signals skip both entry paths; absent and broken evidence fails open', async () => {
   withOptions({})
