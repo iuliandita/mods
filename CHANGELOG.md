@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `statusline` 1.0.3 draws several times faster on newer Claude Code versions, where calls inside a mod became slower.
+
 ## [2.0.1] - 2026-12-28
 
 `guard-rules` 2.0.1 in its Claude Code, Codex, and OpenCode manifests. The other plugins are unchanged.
