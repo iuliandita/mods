@@ -49,6 +49,8 @@ const SINGLE_PIPE = /(?:^|[^|])\|(?:[^|]|$)/
 // Words that open and close a group or compound command, and those with the words that may stand before one.
 const OPENERS = new Set(['{', 'if', 'while', 'until', 'for', 'select', 'case'])
 const CLOSERS = new Set(['}', 'fi', 'done', 'esac'])
+// Group words after which the first command always runs when the group does.
+const STRAIGHT_WORDS = new Set(['{', 'do', 'then', 'else'])
 const GROUP_WORDS = new Set([...OPENERS, ...CLOSERS, 'do', 'then', 'else', 'elif', '!', 'time'])
 const NO_WORDS: readonly string[] = []
 // Commands that never read their stdin, besides the infra tools.
@@ -402,7 +404,7 @@ function pipedWords(w: Walk, s: Pick<Step, 'cmd' | 'idx'>): string[] {
     if (idx < 0) break
     cmd = w.queue[idx]!
     // Group output is not evaluated: conservatively check the enclosing command's literal words.
-    if (cmd.argv[0] === '}' || cmd.argv[0] === 'fi' || cmd.argv[0] === 'done' || w.queue[idx + 1]!.op.includes(')') || (!cmd.argv.length && cmd.op.endsWith(')'))) {
+    if (cmd.argv[0] === '}' || cmd.argv[0] === 'fi' || cmd.argv[0] === 'done' || w.queue[idx + 1]!.op.includes(')') || (cmd.op.endsWith(')') && cmd.argv.every(isDescriptorWord))) {
       return w.queue.flatMap((c) => [...c.argv, ...Object.values(c.assigns), ...(c.input ?? [])])
     }
     words.push(...outputWords(cmd))
@@ -434,6 +436,41 @@ function redirectWords(w: Walk, idx: number): string[] {
 // A redirect that certainly replaces the stdin of the groups around the command.
 function replacesStdin(cmd: Simple): boolean {
   return cmd.stdin === 'text' || cmd.stdin === 'file' || cmd.stdin === 'process'
+}
+
+// What the lexer leaves of `3<<< text` and `{name}<file` in `argv`.
+const isDescriptorWord = (word: string) => /^(?:\d+|\{[A-Za-z_]\w*(?:\[[^\]]*\])?\})$/.test(word)
+
+// `exec` without a command, which redirects the shell itself.
+function isBareExec(cmd: Simple): boolean {
+  const [name, ...rest] = cmd.argv.slice(groupWords(cmd).length)
+  return name === 'exec' && rest.every(isDescriptorWord)
+}
+
+// The `exec` that certainly set the stdin of the command at `idx`, or -1. Only straight-line code counts: plain commands
+// in the same group and script, joined by `;`, newlines or `&&`. `exec < file` may fail, and then only `&&` stops there.
+function certainExec(w: Walk, idx: number): number {
+  const own = w.queue[idx]!
+  if (own.stdin || own.joined || groupWords(own).length) return -1
+  let op = own.op
+  let onlyAnd = true
+  for (let j = idx - 1; j >= 0; j--) {
+    const cmd = w.queue[j]!
+    if (cmd.op === '$(') continue
+    if (!/^(?:&&|;|\n)\n*$/.test(op)) return -1
+    if (!op.startsWith('&&')) onlyAnd = false
+    if ((cmd.script ?? '') !== (own.script ?? '') || cmd.again !== own.again) return -1
+    const group = groupWords(cmd)
+    if (isBareExec(cmd) && replacesStdin(cmd)) {
+      if (!onlyAnd && cmd.stdin !== 'text') return -1
+      const starts = group.length ? group.every((a) => STRAIGHT_WORDS.has(a)) : /^(?:;?\n*|.*\()$/s.test(cmd.op) || (onlyAnd && /^&&\n*$/.test(cmd.op))
+      return starts && !cmd.joined ? j : -1
+    }
+    // Any of these may change the stdin of the shell again.
+    if (group.length || cmd.joined || !cmd.argv.length || cmd.dyn?.[0] || cmd.argv.some((a) => /^(?:exec|eval|source|\.)$/.test(a))) return -1
+    op = cmd.op
+  }
+  return -1
 }
 
 // What a pipeline stage may pass on from the stdin of the stages before it.
@@ -468,6 +505,9 @@ function inheritedWords(w: Walk, idx: number): string[] {
   let anySource = own.stdin === 'copy'
   if (piped(own) && !opensGroup(own) && !anySource) return previousStage(w, idx)
 
+  const exec = certainExec(w, idx)
+  if (exec !== -1) return redirectWords(w, exec)
+
   const script = own.script ?? ''
   const inside = (cmd: Simple) => (cmd.script ?? '').startsWith(script)
   // A substitution has its own groups, and a repeated loop body has no opening word.
@@ -487,7 +527,7 @@ function inheritedWords(w: Walk, idx: number): string[] {
     const cmd = w.queue[j]!
     if ((j !== idx || own.again) && skip(cmd)) continue
     if (!inside(cmd)) break
-    if (j !== idx && cmd.argv.at(-1) === 'exec' && groupWords(cmd).length === cmd.argv.length - 1 && (!piped(cmd) || opensGroup(cmd)) && !forked(j) && !(cmd.script ?? '').slice(script.length).includes('s')) {
+    if (j !== idx && isBareExec(cmd) && (!piped(cmd) || opensGroup(cmd)) && !forked(j) && !(cmd.script ?? '').slice(script.length).includes('s')) {
       (closed.at(-1)?.words ?? execs.at(-1)!).push(...redirectWords(w, j))
     }
     const opens = (fromPipe: boolean): boolean => {
@@ -534,7 +574,7 @@ function inheritedWords(w: Walk, idx: number): string[] {
     }
     if (!cmd.joined) for (let k = 0; k < cmd.op.length; k++) {
       if (cmd.op[k] === '(') opened++
-      else if (cmd.op[k] === ')') closes(!cmd.argv.length && k === cmd.op.length - 1)
+      else if (cmd.op[k] === ')') closes(cmd.argv.every(isDescriptorWord) && k === cmd.op.length - 1)
     }
     const group = groupWords(cmd)
     group.forEach((word, k) => {

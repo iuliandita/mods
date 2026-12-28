@@ -8,7 +8,7 @@ import { liftAssigns } from './words'
 // `fed` holds the words a wrapper (`bash -c`, `eval`) passes on as stdin to the commands of its script, and `joined`
 // marks a script's first command, which repeats the wrapper's `op`.
 // `script` is the path of wrapper scripts a command came from: `e` for `eval`, which runs in the same shell, else `s`.
-// `stdin` marks a redirect of descriptor 0: from a heredoc or here-string (`text`), a literal file, a process
+// `stdin` marks a redirect of descriptor 0: from a heredoc, here-string or `/dev/null` (`text`), a literal file, a process
 // substitution or another descriptor (`copy`), or `other`, which may still be the stdin of the command around it
 // (`< /dev/stdin`, `< "$f"`). `process` marks a process substitution as input of any descriptor; its commands are
 // queued as `$(` before the command.
@@ -74,9 +74,11 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
     dyn = false
     plain = ''
   }
+  // A quoted number before a redirect (`'0'<<<`) is an argument.
+  const isDescriptor = (): boolean => inWord && /^\d+$/.test(cur) && plain === cur
   // Ends the word before a redirect and tells whether the redirect is for stdin; `3<` and `{name}<` are not.
   const redirectsStdin = (): boolean => {
-    if (inWord && /^\d+$/.test(cur)) {
+    if (isDescriptor()) {
       const fd = cur
       cur = ''
       inWord = false
@@ -89,7 +91,7 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
     return !named
   }
   // The number of `3<<< text` stays a word, so that the text is still read as the input of a command.
-  const otherDescriptor = (): boolean => inWord && /^\d+$/.test(cur) && Number(cur) !== 0
+  const otherDescriptor = (): boolean => isDescriptor() && Number(cur) !== 0
   // Substitutions run before the command that contains them.
   const endCmd = () => {
     endWord()
@@ -329,7 +331,7 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
       endCmd()
       i = end
     } else if (c === '>' || c === '<' || (c === '&' && src[i + 1] === '>')) {
-      const zero = inWord && /^0+$/.test(cur)
+      const zero = isDescriptor() && Number(cur) === 0
       const forStdin = redirectsStdin()
       const from = i
       while (i < src.length && (src[i] === '>' || src[i] === '<' || src[i] === '&' || src[i] === '|')) i++
@@ -345,7 +347,7 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
         if (src.startsWith('<(', start)) stdin = 'process'
         else if (op.endsWith('&')) stdin = 'copy'
         else if (/[$`*?[{]/.test(raw) || (/^\/+(?:dev|proc)\/|(?:^|\/)(?:stdin|fd\/\d+)$/.test(name) && name !== '/dev/null')) stdin = 'other'
-        else stdin = 'file'
+        else stdin = name === '/dev/null' ? 'text' : 'file'
       }
       // `>&2` and `2>&1` duplicate a descriptor rather than open a file.
       if (op.includes('>') && !(op.endsWith('&') && /^(?:\d+|-)$/.test(target))) outputs.push(target)

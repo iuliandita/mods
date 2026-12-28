@@ -99,6 +99,14 @@ test('an unterminated quote is reported as not ok but still yields the call', ()
   expect(parsed.calls).toHaveLength(1)
 })
 
+test('only an unquoted number before a redirect is a descriptor', () => {
+  const argv = (src: string) => tokenize(src).cmds[0]!.argv
+  for (const op of ['<<<x', '<<E\nx\nE', '<f', '>f']) {
+    for (const zero of [`'0'`, '"0"', '\\0']) expect(argv(`printf %s ${zero}${op}`)).toEqual(['printf', '%s', '0'])
+    expect(argv(`printf %s 0${op}`)).toEqual(['printf', '%s'])
+  }
+})
+
 test('pathological input never throws, and an overlong command is not ok', () => {
   for (const src of ['', '"', "'", '$(', '`', '<<', '<<EOF', '$(((((', 'git commit -m "$(', ';;;;&&||']) {
     expect(() => tokenize(src)).not.toThrow()

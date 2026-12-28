@@ -62,6 +62,8 @@ not read. Literal input given to an enclosing group, loop or script (`{ ssh host
 the command only might read it. The same holds for the other commands that can run their input (`xargs`, `at`, `php`).
 An interpreter with a script or an inline program counts too (`node x.js`), because the script may read stdin. The
 exceptions are `ssh -n`, `ssh -f`, `ssh -o StdinNull=yes` and a plain `awk 'program' file`.
+An earlier `exec` counts as replacing the input only in straight-line code (`exec </dev/null; ssh host`, `exec <file && ssh host`);
+where it may be skipped or fail, both inputs count.
 `<&3` counts the input of every group around it, because the guard does not track which one opened descriptor 3.
 Not followed: input saved on another descriptor before stdin is replaced (`3<&0 </dev/null`) and then read back through
 a descriptor path (`</dev/fd/3`), `exec <&3`, a substitution, or a nested `bash -c` or `eval` script.
