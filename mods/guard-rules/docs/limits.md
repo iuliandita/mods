@@ -69,6 +69,10 @@ redirect, while zsh reads them all in turn, after the pipe (`echo '...' | cat <<
 know which shell runs the command, so all of it counts, also inside a `bash -c` script. For the same reason an
 `exec <<<` at the end of a pipeline counts for the commands after it.
 `<&3` counts the input of every group around it, because the guard does not track which one opened descriptor 3.
+The check does not follow what is left of the input, so these count too and can give a warning for a harmless command:
+input that an earlier command in the group has already read; the input of a background job, which the shell may connect
+to `/dev/null`; every literal word and input in the earlier stages of a pipeline; and, in a loop, the input that an
+`exec` in the loop sets, for every command of the next round, also one in a group with a redirect of its own.
 A bare `exec` that is not the last stage of a pipeline, or that runs in the background, changes only its own process.
 zsh 5.9.3 has a bug there and may run the rest of the script in that process too; the guard does not model it.
 Not followed: group syntax that only zsh has (`repeat 2 { ... }`, `{ ... } always { ... }`, `if [[ ... ]] { ... }`), and

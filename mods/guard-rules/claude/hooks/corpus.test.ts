@@ -466,6 +466,8 @@ export const ROWS: Row[] = [
   [`echo git status | time -p { true; awk '{print}'; }`, 'U'],
   [`eval 'exec <<< "git status"; :' | wc -l; awk '{print}'`, 'A'],
   [`eval 'exec <<< "git status"; :' & awk '{print}'`, 'A'],
+  [`eval 'exec <<< "git status"; :' </dev/null; awk '{print}'`, 'A'],
+  [`eval 'exec <<< "git status"; awk "{print}"' </dev/null`, 'U'],
   [`eval 'eval "exec <<< \\"git status\\"; :" | wc -l; true'; awk '{print}'`, 'A'],
   [`eval 'exec <<< "git status"; :'; awk '{print}'`, 'U'],
   [`true | eval 'exec <<< "git status"; :'; awk '{print}'`, 'U'],

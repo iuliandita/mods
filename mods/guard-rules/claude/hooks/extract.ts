@@ -671,12 +671,15 @@ function findInherited(w: Walk, idx: number, before: boolean): string[] {
   const skip = (cmd: Simple) => isSub(cmd, script) || cmd.again === true || (cmd.replay === true && !own.replay)
   // A pipeline stage or background job runs in a process of its own.
   const forked = (j: number) => SINGLE_PIPE.test(nextOp(w, j)) || SINGLE_AMP.test(nextOp(w, j))
-  // The same for the `eval` scripts around a command, up to the script of `own`: the connector after the script counts.
-  const scriptForked = (j: number): boolean => {
+  // Whether an `eval` around a command, inside the script of `own`, keeps the stdin changes in it: the connector after
+  // the script forks it, or a redirect of its own makes the shell restore stdin.
+  const contained = (j: number): boolean => {
     let last = j
+    let first = j
     for (let path = w.queue[j]!.script ?? ''; path.length > script.length; path = path.replace(/[^/]*\/$/, '')) {
       while ((w.queue[last + 1]?.script ?? '').startsWith(path)) last++
-      if (forked(last)) return true
+      while (first > 0 && (w.queue[first]!.script ?? '').startsWith(path)) first--
+      if (forked(last) || w.queue[first]!.stdin) return true
     }
     return false
   }
@@ -694,7 +697,7 @@ function findInherited(w: Walk, idx: number, before: boolean): string[] {
     if ((j !== idx || own.again) && skip(cmd)) continue
     if (!inside(cmd)) break
     // zsh runs the last stage of a pipeline in the shell itself, so `true | exec <<< text` counts.
-    if (j !== idx && isBareExec(cmd) && !forked(j) && !scriptForked(j) && !(cmd.script ?? '').slice(script.length).includes('s')) {
+    if (j !== idx && isBareExec(cmd) && !forked(j) && !contained(j) && !(cmd.script ?? '').slice(script.length).includes('s')) {
       (closed.at(-1)?.words ?? execs.at(-1)!).push(...redirectWords(w, j))
     }
     const opens = (fromPipe: boolean): boolean => {
