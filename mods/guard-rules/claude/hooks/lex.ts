@@ -8,7 +8,7 @@ import { liftAssigns } from './words'
 // `fed` holds the words a wrapper (`bash -c`, `eval`) passes on as stdin to the commands of its script, and `joined`
 // marks a script's first command, which repeats the wrapper's `op`.
 // `script` is the path of wrapper scripts a command came from: `e` for `eval`, which runs in the same shell, else `s`.
-// `stdin` marks a redirect of descriptor 0: from a heredoc, here-string or `/dev/null` (`text`), a literal file, a process
+// `stdin` marks the last redirect of descriptor 0: from a heredoc or here-string (`text`), `/dev/null`, a literal file, a process
 // substitution or another descriptor (`copy`), or `other`, which may still be the stdin of the command around it
 // (`< /dev/stdin`, `< "$f"`). `process` marks a process substitution as input of any descriptor; its commands are
 // queued as `$(` before the command.
@@ -29,7 +29,7 @@ export type Simple = {
   fed?: string[]
   joined?: boolean
   script?: string
-  stdin?: 'text' | 'file' | 'process' | 'copy' | 'other'
+  stdin?: 'text' | 'null' | 'file' | 'process' | 'copy' | 'other'
   process?: boolean
 }
 
@@ -345,7 +345,11 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
       while (isSpace(src[i] ?? '')) i++
       const start = i
       const target = discardWord()
-      if (op === '<' && src.startsWith('<(', start)) process = true
+      if (op === '<' && src.startsWith('<(', start)) {
+        // The substitution is read next as a word; the prefix tells it from an argument.
+        process = true
+        cur = '< '
+      }
       const raw = src.slice(start, i)
       const name = raw.replace(/\\\n/g, '').replace(/["'\\]/g, '')
       // `<&0` (also `<&00` or `<&$'0'`) changes nothing, and `0>&3` is `<&3`.
@@ -353,7 +357,7 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
         if (src.startsWith('<(', start)) stdin = 'process'
         else if (op.endsWith('&')) stdin = 'copy'
         else if (/[$`*?[{]/.test(raw) || (/^\/+(?:dev|proc)\/|(?:^|\/)(?:stdin|fd\/\d+)$/.test(name) && name !== '/dev/null')) stdin = 'other'
-        else stdin = name === '/dev/null' ? 'text' : 'file'
+        else stdin = name === '/dev/null' ? 'null' : 'file'
       }
       // `>&2` and `2>&1` duplicate a descriptor rather than open a file.
       if (op.includes('>') && !(op.endsWith('&') && /^(?:\d+|-)$/.test(target))) outputs.push(target)

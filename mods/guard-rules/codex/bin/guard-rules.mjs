@@ -1050,8 +1050,10 @@ function tokenize(src, depth = 0) {
         i++;
       const start = i;
       const target = discardWord();
-      if (op === "<" && src.startsWith("<(", start))
+      if (op === "<" && src.startsWith("<(", start)) {
         process2 = true;
+        cur = "< ";
+      }
       const raw = src.slice(start, i);
       const name = raw.replace(/\\\n/g, "").replace(/["'\\]/g, "");
       if ((op === "<" || (op === "<&" || op === ">&" && zero) && !/^(?:\$(?=['"]))?['"\\]*0['"\\0]*$/.test(raw.replace(/\\\n/g, ""))) && forStdin) {
@@ -1062,7 +1064,7 @@ function tokenize(src, depth = 0) {
         else if (/[$`*?[{]/.test(raw) || /^\/+(?:dev|proc)\/|(?:^|\/)(?:stdin|fd\/\d+)$/.test(name) && name !== "/dev/null")
           stdin = "other";
         else
-          stdin = name === "/dev/null" ? "text" : "file";
+          stdin = name === "/dev/null" ? "null" : "file";
       }
       if (op.includes(">") && !(op.endsWith("&") && /^(?:\d+|-)$/.test(target)))
         outputs.push(target);
@@ -1874,12 +1876,12 @@ function inlineScript(w, s) {
     if (argv[1] === "exec") {
       const separator = argv[2] === "--scrub" ? 3 : 2;
       if (argv[separator] === "--" && argv[separator + 1] !== undefined)
-        script = argv.slice(from = separator + 1).join(" ");
+        script = argv.slice(from = separator + 1).filter((a) => !isProcessRedirect(a)).join(" ");
       else
         mark(w, "a secret-box exec without a script");
     }
   } else if (name === "eval") {
-    script = argv.slice(from = 1).join(" ");
+    script = argv.slice(from = 1).filter((a) => !isProcessRedirect(a)).join(" ");
   } else {
     const r = shellScript(argv);
     if (!r.ok)
@@ -1896,7 +1898,7 @@ function inlineScript(w, s) {
   }
   if (script === undefined)
     return;
-  if (s.dyn.slice(from).some(Boolean)) {
+  if (argv.some((a, i) => i >= from && s.dyn[i] && !isProcessRedirect(a))) {
     mark(w, `a ${name} script ${DYNAMIC}`);
     return;
   }
@@ -2021,9 +2023,8 @@ function pipedWords(w, s) {
     }
     const inner = scriptEntries(w, idx, s.cmd);
     if (inner.length) {
-      if (inner.some((c) => CLOSERS.has(c.argv[0] ?? "") || c.op.includes(")")))
-        return w.queue.flatMap((c) => [...c.argv, ...Object.values(c.assigns), ...c.input ?? []]);
-      words.push(...inner.flatMap(outputWords));
+      const grouped = inner.some((c) => CLOSERS.has(c.argv[0] ?? "") || c.op.includes(")"));
+      words.push(...inner.flatMap((c) => grouped ? [...c.argv, ...Object.values(c.assigns), ...c.input ?? []] : outputWords(c)));
       idx -= inner.length;
       cmd = w.queue[idx];
     } else
@@ -2062,9 +2063,10 @@ function redirectWords(w, idx) {
   return words;
 }
 function replacesStdin(cmd) {
-  return cmd.stdin === "text" || cmd.stdin === "file" || cmd.stdin === "process";
+  return cmd.stdin === "text" || cmd.stdin === "null" || cmd.stdin === "file" || cmd.stdin === "process";
 }
-var isDescriptorWord = (word) => /^(?:\d+|\{[A-Za-z_]\w*(?:\[[^\]]*\])?\})$/.test(word);
+var isProcessRedirect = (word) => word.startsWith("< <(");
+var isDescriptorWord = (word) => isProcessRedirect(word) || /^(?:\d+|\{[A-Za-z_]\w*(?:\[[^\]]*\])?\})$/.test(word);
 function isBareExec(cmd) {
   const [name, ...rest] = cmd.argv.slice(groupWords(cmd).length);
   return name === "exec" && rest.every(isDescriptorWord);
@@ -2088,7 +2090,7 @@ function certainExec(w, idx, opener = false) {
       return -1;
     const group = groupWords(cmd);
     if (isBareExec(cmd) && replacesStdin(cmd)) {
-      if (!onlyAnd && cmd.stdin !== "text")
+      if (!onlyAnd && cmd.stdin !== "text" && cmd.stdin !== "null")
         return -1;
       const starts = cmd.joined || group.length ? group.every((a) => STRAIGHT_WORDS.has(a)) : /^(?:;?\n*|.*\()$/s.test(cmd.op) || onlyAnd && /^&&\n*$/.test(cmd.op);
       return starts ? j : -1;
@@ -2243,7 +2245,8 @@ function inheritedWords(w, idx) {
   return [...words, ...execs.at(-1), ...own.fed ?? []];
 }
 function stdinWords(w, s) {
-  return [...s.cmd.input ?? [], ...pipedWords(w, s), ...inheritedWords(w, s.idx)];
+  const dropped = (s.cmd.stdin === "null" || s.cmd.stdin === "file") && !s.argv.some(isDescriptorWord);
+  return [...dropped ? [] : redirectWords(w, s.idx), ...pipedWords(w, s), ...inheritedWords(w, s.idx)];
 }
 function followSsh(w, s) {
   if (SINGLE_PIPE.test(s.cmd.op) || s.cmd.op === "$(" || s.cmd.input?.length)

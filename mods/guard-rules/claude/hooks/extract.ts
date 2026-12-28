@@ -268,11 +268,11 @@ function inlineScript(w: Walk, s: Step): void {
     // `secret-box exec [--scrub] -- SCRIPT` runs SCRIPT through a shell.
     if (argv[1] === 'exec') {
       const separator = argv[2] === '--scrub' ? 3 : 2
-      if (argv[separator] === '--' && argv[separator + 1] !== undefined) script = argv.slice((from = separator + 1)).join(' ')
+      if (argv[separator] === '--' && argv[separator + 1] !== undefined) script = argv.slice((from = separator + 1)).filter((a) => !isProcessRedirect(a)).join(' ')
       else mark(w, 'a secret-box exec without a script')
     }
   } else if (name === 'eval') {
-    script = argv.slice((from = 1)).join(' ')
+    script = argv.slice((from = 1)).filter((a) => !isProcessRedirect(a)).join(' ')
   } else {
     // A script read from stdin (pipe, here-string, heredoc) is not followed: the call is unparsed.
     const r = shellScript(argv)
@@ -287,7 +287,7 @@ function inlineScript(w: Walk, s: Step): void {
     }
   }
   if (script === undefined) return
-  if (s.dyn.slice(from).some(Boolean)) {
+  if (argv.some((a, i) => i >= from && s.dyn[i] && !isProcessRedirect(a))) {
     mark(w, `a ${name} script ${DYNAMIC}`)
     return
   }
@@ -410,8 +410,8 @@ function pipedWords(w: Walk, s: Pick<Step, 'cmd' | 'idx'>): string[] {
     // Every command of a wrapper script (`bash -c 'a; b' | ...`) prints into the pipe.
     const inner = scriptEntries(w, idx, s.cmd)
     if (inner.length) {
-      if (inner.some((c) => CLOSERS.has(c.argv[0] ?? '') || c.op.includes(')'))) return w.queue.flatMap((c) => [...c.argv, ...Object.values(c.assigns), ...(c.input ?? [])])
-      words.push(...inner.flatMap(outputWords))
+      const grouped = inner.some((c) => CLOSERS.has(c.argv[0] ?? '') || c.op.includes(')'))
+      words.push(...inner.flatMap((c) => grouped ? [...c.argv, ...Object.values(c.assigns), ...(c.input ?? [])] : outputWords(c)))
       idx -= inner.length
       cmd = w.queue[idx]!
     } else words.push(...outputWords(cmd))
@@ -454,11 +454,12 @@ function redirectWords(w: Walk, idx: number): string[] {
 
 // A redirect that certainly replaces the stdin of the groups around the command.
 function replacesStdin(cmd: Simple): boolean {
-  return cmd.stdin === 'text' || cmd.stdin === 'file' || cmd.stdin === 'process'
+  return cmd.stdin === 'text' || cmd.stdin === 'null' || cmd.stdin === 'file' || cmd.stdin === 'process'
 }
 
-// What the lexer leaves of `3<<< text` and `{name}<file` in `argv`.
-const isDescriptorWord = (word: string) => /^(?:\d+|\{[A-Za-z_]\w*(?:\[[^\]]*\])?\})$/.test(word)
+// What the lexer leaves in `argv` of `3<<< text`, `{name}<file` and `< <(...)`.
+const isProcessRedirect = (word: string) => word.startsWith('< <(')
+const isDescriptorWord = (word: string) => isProcessRedirect(word) || /^(?:\d+|\{[A-Za-z_]\w*(?:\[[^\]]*\])?\})$/.test(word)
 
 // `exec` without a command, which redirects the shell itself.
 function isBareExec(cmd: Simple): boolean {
@@ -483,7 +484,7 @@ function certainExec(w: Walk, idx: number, opener = false): number {
     if ((cmd.script ?? '') !== (own.script ?? '') || cmd.again !== own.again) return -1
     const group = groupWords(cmd)
     if (isBareExec(cmd) && replacesStdin(cmd)) {
-      if (!onlyAnd && cmd.stdin !== 'text') return -1
+      if (!onlyAnd && cmd.stdin !== 'text' && cmd.stdin !== 'null') return -1
       const starts = cmd.joined || group.length ? group.every((a) => STRAIGHT_WORDS.has(a)) : /^(?:;?\n*|.*\()$/s.test(cmd.op) || (onlyAnd && /^&&\n*$/.test(cmd.op))
       return starts ? j : -1
     }
@@ -636,7 +637,9 @@ function inheritedWords(w: Walk, idx: number): string[] {
 
 // Everything literal that may reach a command's stdin: its own input, its pipe and what surrounds it.
 function stdinWords(w: Walk, s: Step): string[] {
-  return [...(s.cmd.input ?? []), ...pipedWords(w, s), ...inheritedWords(w, s.idx)]
+  // A last `< file` drops the text before it, unless a leftover word shows that the text is on another descriptor.
+  const dropped = (s.cmd.stdin === 'null' || s.cmd.stdin === 'file') && !s.argv.some(isDescriptorWord)
+  return [...(dropped ? [] : redirectWords(w, s.idx)), ...pipedWords(w, s), ...inheritedWords(w, s.idx)]
 }
 
 // `ssh [options] host command...` runs the command on the host. A literal command is followed like `bash -c`, but its
