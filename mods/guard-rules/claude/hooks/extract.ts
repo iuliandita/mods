@@ -452,8 +452,10 @@ function pipedWords(w: Walk, s: Pick<Step, 'cmd' | 'idx'>): string[] {
     // Every command of a wrapper script (`bash -c 'a; b' | ...`) prints into the pipe.
     const inner = op.includes(')') ? [] : scriptEntries(w, idx, reader)
     if (inner.length) {
-      const grouped = inner.some((c) => CLOSERS.has(c.argv[0] ?? '') || c.op.includes(')'))
-      words.push(...inner.flatMap((c) => grouped ? literalWords(c) : outputWords(c)))
+      // A group or a variable in it may print what any command before it set.
+      const open = inner.some((c) => CLOSERS.has(c.argv[0] ?? '') || c.op.includes(')') || c.dyn?.some(Boolean))
+      if (open) return [...words, ...earlierWords(w, idx)]
+      words.push(...inner.flatMap(outputWords))
       idx -= inner.length
       words.push(...scriptArguments(w.queue[idx]!))
       op = w.queue[idx]!.op
@@ -461,12 +463,9 @@ function pipedWords(w: Walk, s: Pick<Step, 'cmd' | 'idx'>): string[] {
     }
     const stage = pipeStage(w, idx, op, reader)
     if (!stage) return w.queue.flatMap(literalWords)
-    if (stage.grouped) {
-      // Group output is not evaluated: conservatively check all literal words of the group.
-      let from = stage.start
-      while (from > 0 && isSub(w.queue[from - 1]!, reader.script)) from--
-      words.push(...w.queue.slice(from, idx + 1).flatMap(literalWords))
-    } else words.push(...outputWords(w.queue[idx]!))
+    // Group output is not evaluated: a group may print a variable or file set by any command before it.
+    if (stage.grouped) return [...words, ...earlierWords(w, idx)]
+    words.push(...outputWords(w.queue[idx]!))
     idx = stage.start
     op = stage.op
   }
@@ -474,6 +473,16 @@ function pipedWords(w: Walk, s: Pick<Step, 'cmd' | 'idx'>): string[] {
 }
 
 const literalWords = (cmd: Simple): string[] => [...cmd.argv, ...Object.values(cmd.assigns), ...(cmd.input ?? [])]
+
+// The literal words of every command up to `idx`. The commands of a followed script stand after their wrapper, so the
+// wrapper adds only the arguments and input it gives them.
+function earlierWords(w: Walk, idx: number): string[] {
+  return w.queue.slice(0, idx + 1).flatMap((cmd, k) => {
+    const next = w.queue[k + 1]
+    const followed = next?.joined && (next.script ?? '').length > (cmd.script ?? '').length
+    return followed ? [...scriptArguments(cmd), ...Object.values(cmd.assigns), ...(cmd.input ?? [])] : literalWords(cmd)
+  })
+}
 
 // The pipeline stage that ends at `idx`: a single command, or a group up to its opening word or parenthesis. `op` is the
 // connector after it, and the returned `op` the one before it. Undefined when the group words do not match up.
@@ -541,13 +550,17 @@ function redirectWords(w: Walk, idx: number, pipe = true): string[] {
   const words = [...(cmd.input ?? [])]
   if (!cmd.process) return words
   let passes = false
+  let dynamic = false
   for (let k = idx - 1; k >= 0 && isSub(w.queue[k]!, cmd.script); k--) {
+    dynamic ||= !!w.queue[k]!.dyn?.some(Boolean)
     // The commands of a followed script stand after it and are read on their own.
     const next = w.queue[k + 1]!
     if (next.joined && (next.script ?? '').length > (w.queue[k]!.script ?? '').length) continue
     words.push(...outputWords(w.queue[k]!))
     passes ||= passesStdin(w, k)
   }
+  // It may print a variable set by any command before it.
+  if (dynamic) words.push(...earlierWords(w, idx - 1))
   // The substitution itself reads what the command would read without its redirects.
   if (passes) {
     const stage = pipe ? pipeStage(w, idx, '', cmd) : undefined

@@ -261,7 +261,7 @@ Unparsed findings in this list warn by default and block with `modeUnparsed=on`.
   PATH references in arithmetic are conservative too;
   clearing the environment before a data command (`env -i ls terraform`) disables its exemption.
 - An input executor receiving group output: braces, `if`/`fi`, loop/`done` and subshell producers conservatively check
-  every literal word in the group, so a tool name that is never printed can also trigger a finding.
+  every literal word of the command up to the end of the group, so unrelated tool names can also trigger a finding.
 - A `sed` command with unsupported options or an `e` anywhere in its script, even harmless text
   such as `sed -e s/name/title/ docs/git`. All its words stay checked; see the [supported options](docs/limits.md).
 - A fixture or search containing attribution text in the same shell call as a message-bearing

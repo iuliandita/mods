@@ -2236,8 +2236,10 @@ function pipedWords(w, s) {
       break;
     const inner = op.includes(")") ? [] : scriptEntries(w, idx, reader);
     if (inner.length) {
-      const grouped = inner.some((c) => CLOSERS.has(c.argv[0] ?? "") || c.op.includes(")"));
-      words.push(...inner.flatMap((c) => grouped ? literalWords(c) : outputWords(c)));
+      const open = inner.some((c) => CLOSERS.has(c.argv[0] ?? "") || c.op.includes(")") || c.dyn?.some(Boolean));
+      if (open)
+        return [...words, ...earlierWords(w, idx)];
+      words.push(...inner.flatMap(outputWords));
       idx -= inner.length;
       words.push(...scriptArguments(w.queue[idx]));
       op = w.queue[idx].op;
@@ -2246,19 +2248,22 @@ function pipedWords(w, s) {
     const stage = pipeStage(w, idx, op, reader);
     if (!stage)
       return w.queue.flatMap(literalWords);
-    if (stage.grouped) {
-      let from = stage.start;
-      while (from > 0 && isSub(w.queue[from - 1], reader.script))
-        from--;
-      words.push(...w.queue.slice(from, idx + 1).flatMap(literalWords));
-    } else
-      words.push(...outputWords(w.queue[idx]));
+    if (stage.grouped)
+      return [...words, ...earlierWords(w, idx)];
+    words.push(...outputWords(w.queue[idx]));
     idx = stage.start;
     op = stage.op;
   }
   return words;
 }
 var literalWords = (cmd) => [...cmd.argv, ...Object.values(cmd.assigns), ...cmd.input ?? []];
+function earlierWords(w, idx) {
+  return w.queue.slice(0, idx + 1).flatMap((cmd, k) => {
+    const next = w.queue[k + 1];
+    const followed = next?.joined && (next.script ?? "").length > (cmd.script ?? "").length;
+    return followed ? [...scriptArguments(cmd), ...Object.values(cmd.assigns), ...cmd.input ?? []] : literalWords(cmd);
+  });
+}
 function pipeStage(w, idx, op, reader) {
   const script = reader.script ?? "";
   let depth = [...op.split("|")[0]].filter((c) => c === ")").length;
@@ -2324,13 +2329,17 @@ function redirectWords(w, idx, pipe = true) {
   if (!cmd.process)
     return words;
   let passes = false;
+  let dynamic = false;
   for (let k = idx - 1;k >= 0 && isSub(w.queue[k], cmd.script); k--) {
+    dynamic ||= !!w.queue[k].dyn?.some(Boolean);
     const next = w.queue[k + 1];
     if (next.joined && (next.script ?? "").length > (w.queue[k].script ?? "").length)
       continue;
     words.push(...outputWords(w.queue[k]));
     passes ||= passesStdin(w, k);
   }
+  if (dynamic)
+    words.push(...earlierWords(w, idx - 1));
   if (passes) {
     const stage = pipe ? pipeStage(w, idx, "", cmd) : undefined;
     words.push(...inheritedWords(w, idx, true));
