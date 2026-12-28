@@ -357,7 +357,7 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
       while (isSpace(src[i] ?? '')) i++
       const start = i
       const target = discardWord()
-      if (op === '<' && src.startsWith('<(', start)) {
+      if ((op === '<' || op === '<>') && src.startsWith('<(', start)) {
         // The substitution is read next as a word; the prefix tells it from an argument.
         process = true
         cur = '< '

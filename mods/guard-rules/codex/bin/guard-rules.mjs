@@ -1060,7 +1060,7 @@ function tokenize(src, depth = 0) {
         i++;
       const start = i;
       const target = discardWord();
-      if (op === "<" && src.startsWith("<(", start)) {
+      if ((op === "<" || op === "<>") && src.startsWith("<(", start)) {
         process2 = true;
         cur = "< ";
       }
