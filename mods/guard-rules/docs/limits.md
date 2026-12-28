@@ -57,8 +57,27 @@ For every command, ssh or not (`scp`, `rsync -e`), a word naming one of those op
 and backslashes removed. ssh runs the value through a shell, so a variable, substitution, glob or brace in it is
 unparsed, and so is a percent token that is not an argument or `host:port` piece (`g%h`, `"g"%h`, `%L`, a token that
 starts the value or follows `;`) or that appears next to a `HostName`, `User` or `-l` override. ssh config files are
-not read. Input given to an enclosing group or loop (`{ ssh host; } <<< '...'`) is not carried to the ssh
-inside it, so that form is a known gap.
+not read. Literal input given to an enclosing group, loop or script (`{ ssh host; } <<< '...'`,
+`echo '...' | bash -c 'ssh host'`) or set by an earlier `exec <<<` counts as input of the ssh inside it, also when
+the command only might read it. The same holds for the other commands that can run their input (`xargs`, `at`, `php`).
+An interpreter with a script or an inline program counts too (`node x.js`), because the script may read stdin; a
+shell with a script file (`bash ./x.sh`) does not. The exceptions are `ssh -n`, `ssh -f`, `ssh -o StdinNull=yes` and a plain `awk 'program' file`.
+An earlier `exec` counts as replacing the input only in straight-line code (`exec </dev/null; ssh host`, `exec <file && ssh host`);
+where it may be skipped or fail, both inputs count.
+A redirect replaces the input of the groups around it, but not other input of the same command: bash keeps only the last
+redirect, while zsh reads them all in turn, after the pipe (`echo '...' | cat <<< text </dev/null`). The guard does not
+know which shell runs the command, so all of it counts, also inside a `bash -c` script. For the same reason an
+`exec <<<` at the end of a pipeline counts for the commands after it.
+`<&3` counts the input of every group around it, because the guard does not track which one opened descriptor 3.
+The check does not follow what is left of the input, so these count too and can give a warning for a harmless command:
+input that an earlier command in the group has already read; the input of a background job, which the shell may connect
+to `/dev/null`; every literal word and input in the earlier stages of a pipeline; and, in a loop, the input that an
+`exec` in the loop sets, for every command of the next round, also one in a group with a redirect of its own.
+A bare `exec` that is not the last stage of a pipeline, or that runs in the background, changes only its own process.
+zsh 5.9.3 has a bug there and may run the rest of the script in that process too; the guard does not model it.
+Not followed: group syntax that only zsh has (`repeat 2 { ... }`, `{ ... } always { ... }`, `if [[ ... ]] { ... }`), and
+input saved on another descriptor before stdin is replaced (`3<&0 </dev/null`) and then read back through
+a descriptor path (`</dev/fd/3`), `exec <&3`, a substitution, or a nested `bash -c` or `eval` script.
 
 ### When a command is unparsed
 
@@ -109,8 +128,9 @@ These are unparsed on their own, without another tool word:
   as output. Thus `kubectl get pods | awk '{print $1}'` and `git ls-files | xargs wc -l` pass.
   `sed` with known options and scripts containing no `e` keeps piped text as data. The guard does not inspect
   interpreter code to prove that it only prints input, so `echo git | awk '{print $0}'` is conservative too.
-  For braces, `if`/`fi`, loop/`done` and subshell producers, the check conservatively includes the whole enclosing command's
-  literal words rather than resolving group output. Process-substitution executors also check their enclosing
+  For braces, `if`/`fi`, loop/`done` and subshell producers, the check includes every literal word of the
+  command up to the end of the group rather than resolving its output, because the group may print a variable or file
+  set before it, and the whole command's words when the start of the group is not clear. Process-substitution executors also check their enclosing
   command's inline input and pipeline producers; executor arguments retain substitution text. Substitutions
   remain bounded to four levels. These checks do not establish which descriptor reaches which process.
   A tool path in command position (`/usr/bin/git push`, `./terraform apply`) is checked by its normal rule;
@@ -150,7 +170,7 @@ arithmetic that only reads PATH (`echo $((PATH)) git`),
 and clearing the environment before a data command (`env -i ls terraform`) are conservative too.
 Text-only commands without a tool word still pass: `echo PATH=$PATH`, `grep -rn PATH= .` and
 `printf 'PATH is %s\n' "$PATH"`.
-Grouped producer checks can include unrelated tool names elsewhere in the enclosing command. Run setup
+Grouped producer checks can include tool names in the group that never reach the output. Run setup
 separately, use a file-reading tool, or run the command yourself.
 
 ### Other limits
@@ -159,7 +179,9 @@ separately, use a file-reading tool, or run the command yourself.
   `printf '%s%s push origin main' gi t | xargs env` still passes because the producer builds `git` at run time.
   This exact case remains in the regression corpus as a known gap. Output from files, transformations and
   external programs is not evaluated; arbitrary pipelines remain outside a security boundary.
-- Variable values are not executed or resolved. A data path ending in a guarded executable basename, such as
+- Variable values are not executed or resolved. When a group, a `bash -c` script or a `< <(...)` prints a variable, the
+  words of all earlier commands count instead; a single command in a pipe or a here-string does not get that check
+  (`X='git push'; echo "$X" | xargs env` passes). A data path ending in a guarded executable basename, such as
   `GIT_DIR=/srv/git git log` or `PAGER='cat docs/git' man ls`, remains conservative. Startup files and variables,
   inherited PATH, aliases and functions are not read. Indirect writes through computed variable names or code
   loaded from files are not resolved.

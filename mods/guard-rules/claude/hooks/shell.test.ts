@@ -99,11 +99,34 @@ test('an unterminated quote is reported as not ok but still yields the call', ()
   expect(parsed.calls).toHaveLength(1)
 })
 
+test('only an unquoted number before a redirect is a descriptor', () => {
+  const argv = (src: string) => tokenize(src).cmds[0]!.argv
+  for (const op of ['<<<x', '<<E\nx\nE', '<f', '>f']) {
+    for (const zero of [`'0'`, '"0"', '\\0', `0''`, `''0`, '0""', `$'0'`]) expect(argv(`printf %s ${zero}${op}`)).toEqual(['printf', '%s', '0'])
+    expect(argv(`printf %s 0${op}`)).toEqual(['printf', '%s'])
+  }
+})
+
 test('pathological input never throws, and an overlong command is not ok', () => {
   for (const src of ['', '"', "'", '$(', '`', '<<', '<<EOF', '$(((((', 'git commit -m "$(', ';;;;&&||']) {
     expect(() => tokenize(src)).not.toThrow()
   }
   expect(extractCalls('true; '.repeat(2100) + 'git commit -m x', CWD, HOME).ok).toBe(false)
+})
+
+test('a long pipeline of substitutions or scripts is followed in bounded time', () => {
+  for (const stage of ['cat $(cat)', "bash -c 'cat; cat'", "cat < <(bash -c 'cat; cat')"]) {
+    const t0 = Date.now()
+    extractCalls(`echo x | ${`${stage} | `.repeat(40)}awk '{print}'`, CWD, HOME)
+    expect(Date.now() - t0).toBeLessThan(1000)
+  }
+})
+
+test('reading a loop condition again does not move the directory again', () => {
+  for (const body of [':', 'exec </dev/null']) {
+    const { calls } = extractCalls(`while cd nested && false; do ${body}; done; git commit -m sample`, CWD, HOME)
+    expect(calls.map((c) => c.dir).sort()).toEqual([CWD, `${CWD}/nested`])
+  }
 })
 
 test('kubectl, helm, terraform and tofu calls carry their verb, environment and directory', () => {

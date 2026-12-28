@@ -317,6 +317,9 @@ test('the built Codex bundle runs under node: bad input blocks with 2, a plain c
   expect(run('not json').status).toBe(2)
   expect(run(call('ls')).status).toBe(0)
   expect(run(call('ls')).stdout).toBe('')
+  // Node's stack is smaller than bun's.
+  const long = run(call(`${'cat | '.repeat(1600)}awk '{print}'`))
+  expect([long.status, long.stdout]).toEqual([0, ''])
   if (!existsSync(configPath())) {
     const denied = run(call('git commit -m x'))
     expect(denied.status).toBe(0)
