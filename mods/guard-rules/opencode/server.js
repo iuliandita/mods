@@ -1951,11 +1951,38 @@ function expandLoop(w, cmd, idx) {
     w.loops.push(idx);
   if (raw !== "done" || !w.loops.length)
     return;
-  const start = w.loops.pop();
+  let start = w.loops.pop();
+  const at = conditionStart(w, start);
+  const head = w.queue[at ?? start];
+  const drop = at === undefined ? 0 : head.argv.findLastIndex((a, i) => (a === "while" || a === "until") && i < groupWords(head).length) + 1;
+  if (at !== undefined)
+    start = at;
+  const lead = start;
+  while (start > 0 && isSub(w.queue[start - 1], head.script))
+    start--;
   if (!cmd.again && w.queue.length < MAX_QUEUE)
-    w.queue.splice(idx + 1, 0, ...w.queue.slice(start, idx + 1).map((c, i) => ({ ...c, op: i === 0 ? ";" : c.op, again: true })));
+    w.queue.splice(idx + 1, 0, ...w.queue.slice(start, idx + 1).map((c, i) => ({
+      ...c,
+      again: true,
+      ...i === lead - start ? { op: ";", argv: c.argv.slice(drop), ...c.dyn ? { dyn: c.dyn.slice(drop) } : {} } : {}
+    })));
   else if (!cmd.again)
     mark(w, "a loop too large to follow");
+}
+function conditionStart(w, idx) {
+  let depth = 1;
+  for (let j = idx - 1;j >= 0; j--) {
+    const cmd = w.queue[j];
+    if (cmd.again !== w.queue[idx].again || (cmd.script ?? "") !== (w.queue[idx].script ?? "") || isSub(cmd, cmd.script))
+      continue;
+    for (const word of [...groupWords(cmd)].reverse()) {
+      if (CLOSERS.has(word))
+        depth++;
+      else if (OPENERS.has(word) && !--depth)
+        return word === "while" || word === "until" ? j : undefined;
+    }
+  }
+  return;
 }
 function flowOf(w, cmd, idx) {
   const u = unwrap(cmd);
@@ -2268,7 +2295,7 @@ function scriptEntries(w, idx, reader) {
   return w.queue.slice(from, idx + 1);
 }
 function groupWords(cmd) {
-  const end = cmd.argv.findIndex((a) => !GROUP_WORDS.has(a));
+  const end = cmd.argv.findIndex((a, i, all) => !GROUP_WORDS.has(a) && !(a === "-p" && all[i - 1] === "time"));
   return end === 0 ? NO_WORDS : cmd.argv.slice(0, end === -1 ? undefined : end);
 }
 function nextOp(w, idx) {
@@ -2306,6 +2333,8 @@ function passesStdin(w, idx) {
   const name = basename(argv[0] ?? "");
   if (name === "cat")
     return !namesOnlyFiles(argv.slice(1));
+  if (awkIgnoresStdin({ name, argv, dyn: cmd.dyn ?? [] }))
+    return false;
   if (STDIN_ON_REQUEST.has(name) || name === "git" && GIT_NO_STDIN.has(argv[argv[1] === "-C" ? 3 : 1] ?? "")) {
     return argv.some((a) => /(?:^|=)-$|^-[A-Za-z]-$|stdin/.test(a));
   }
@@ -2318,7 +2347,7 @@ var isProcessRedirect = (word) => word.startsWith(REDIRECT_MARK);
 var isDescriptorWord = (word) => isProcessRedirect(word) || /^(?:\d+|\{[A-Za-z_]\w*(?:\[[^\]]*\])?\})$/.test(word);
 function isBareExec(cmd) {
   const [name, ...rest] = cmd.argv.slice(groupWords(cmd).length);
-  return name === "exec" && rest.every(isDescriptorWord);
+  return name === "exec" && rest.every((a, i) => isDescriptorWord(a) || a === "--" && !rest.slice(0, i).includes(a));
 }
 function certainExec(w, idx, opener = false) {
   const own = w.queue[idx];

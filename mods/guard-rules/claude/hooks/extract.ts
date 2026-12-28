@@ -168,14 +168,38 @@ function advance(w: Walk, cmd: Simple): void {
   if (cmd.op !== '$(') for (const ch of cmd.op) w.depth = Math.max(0, w.depth + (ch === '(' ? 1 : ch === ')' ? -1 : 0))
 }
 
-// At `done`, queues the loop body once more for the back edge: it runs again after any state it changed.
+// At `done`, queues the loop body once more for the back edge: it runs again after any state it changed. The condition
+// of a `while` or `until` loop does too, without its opening word.
 function expandLoop(w: Walk, cmd: Simple, idx: number): void {
   const raw = cmd.argv[0]
   if (raw === 'do') w.loops.push(idx)
   if (raw !== 'done' || !w.loops.length) return
-  const start = w.loops.pop()!
-  if (!cmd.again && w.queue.length < MAX_QUEUE) w.queue.splice(idx + 1, 0, ...w.queue.slice(start, idx + 1).map((c, i) => ({ ...c, op: i === 0 ? ';' : c.op, again: true })))
+  let start = w.loops.pop()!
+  const at = conditionStart(w, start)
+  const head = w.queue[at ?? start]!
+  const drop = at === undefined ? 0 : head.argv.findLastIndex((a, i) => (a === 'while' || a === 'until') && i < groupWords(head).length) + 1
+  if (at !== undefined) start = at
+  // The substitutions of the first command stand before it.
+  const lead = start
+  while (start > 0 && isSub(w.queue[start - 1]!, head.script)) start--
+  if (!cmd.again && w.queue.length < MAX_QUEUE) w.queue.splice(idx + 1, 0, ...w.queue.slice(start, idx + 1).map((c, i) => ({
+    ...c, again: true, ...(i === lead - start ? { op: ';', argv: c.argv.slice(drop), ...(c.dyn ? { dyn: c.dyn.slice(drop) } : {}) } : {}),
+  })))
   else if (!cmd.again) mark(w, 'a loop too large to follow')
+}
+
+// The command that opens the `while` or `until` loop whose `do` stands at `idx`; undefined for other loops.
+function conditionStart(w: Walk, idx: number): number | undefined {
+  let depth = 1
+  for (let j = idx - 1; j >= 0; j--) {
+    const cmd = w.queue[j]!
+    if (cmd.again !== w.queue[idx]!.again || (cmd.script ?? '') !== (w.queue[idx]!.script ?? '') || isSub(cmd, cmd.script)) continue
+    for (const word of [...groupWords(cmd)].reverse()) {
+      if (CLOSERS.has(word)) depth++
+      else if (OPENERS.has(word) && !--depth) return word === 'while' || word === 'until' ? j : undefined
+    }
+  }
+  return undefined
 }
 
 function flowOf(w: Walk, cmd: Simple, idx: number): Step {
@@ -483,7 +507,7 @@ function scriptEntries(w: Walk, idx: number, reader: Simple): Simple[] {
 
 // The group words a command starts with: `do { ssh host` gives `{`, and `} } <<< text` gives both braces.
 function groupWords(cmd: Simple): readonly string[] {
-  const end = cmd.argv.findIndex((a) => !GROUP_WORDS.has(a))
+  const end = cmd.argv.findIndex((a, i, all) => !GROUP_WORDS.has(a) && !(a === '-p' && all[i - 1] === 'time'))
   return end === 0 ? NO_WORDS : cmd.argv.slice(0, end === -1 ? undefined : end)
 }
 
@@ -524,6 +548,7 @@ function passesStdin(w: Walk, idx: number): boolean {
   const { argv } = unwrap(cmd)
   const name = basename(argv[0] ?? '')
   if (name === 'cat') return !namesOnlyFiles(argv.slice(1))
+  if (awkIgnoresStdin({ name, argv, dyn: cmd.dyn ?? [] })) return false
   if (STDIN_ON_REQUEST.has(name) || (name === 'git' && GIT_NO_STDIN.has(argv[argv[1] === '-C' ? 3 : 1] ?? ''))) {
     return argv.some((a) => /(?:^|=)-$|^-[A-Za-z]-$|stdin/.test(a))
   }
@@ -542,7 +567,7 @@ const isDescriptorWord = (word: string) => isProcessRedirect(word) || /^(?:\d+|\
 // `exec` without a command, which redirects the shell itself.
 function isBareExec(cmd: Simple): boolean {
   const [name, ...rest] = cmd.argv.slice(groupWords(cmd).length)
-  return name === 'exec' && rest.every(isDescriptorWord)
+  return name === 'exec' && rest.every((a, i) => isDescriptorWord(a) || (a === '--' && !rest.slice(0, i).includes(a)))
 }
 
 // The `exec` that certainly set the stdin of the command at `idx`, or -1. Only straight-line code counts: plain commands
@@ -819,7 +844,7 @@ function sshIgnoresStdin(s: Step): boolean {
 
 // `awk 'program' file` reads the file instead of stdin. Only a literal program that names no other input and runs no
 // command counts, after `-F` and `-v` options only.
-function awkIgnoresStdin(s: Step): boolean {
+function awkIgnoresStdin(s: Pick<Step, 'name' | 'argv' | 'dyn'>): boolean {
   if (!/^[gm]?awk$/.test(s.name) || s.dyn.some(Boolean)) return false
   let i = 1
   for (; i < s.argv.length && s.argv[i]!.startsWith('-'); i++) {
