@@ -125,6 +125,8 @@ type Walk = {
   kube: boolean
   workspace: boolean
   written: Set<string>
+  // What `inheritedWords` found per queue index, valid while the queue has `size` entries.
+  inherited: { size: number; words: Map<number, string[]> }
 }
 
 // One command after unwrapping, with how surely it runs.
@@ -303,7 +305,9 @@ function inlineScript(w: Walk, s: Step): void {
   const drop = { unset: [...u.unset], clear: u.clear || resetsInfraEnv(s), chdir: u.chdir, loaded: u.loaded }
   const fed = stdinWords(w, s)
   const path = `${s.cmd.script ?? ''}${name === 'eval' ? 'e' : 's'}${s.idx}/`
-  w.queue.splice(s.idx + 1, 0, ...inner.cmds.map((c) => ({ ...c, op: c.op === '' ? s.cmd.op : c.op, ...(c.op === '' ? { joined: true } : {}), ...(fed.length ? { fed } : {}), script: path, ...(c.argv.length ? { assigns: { ...outer, ...c.assigns }, ...drop } : {}) })))
+  // The connectors of the script hide that it stands in a substitution, so the entries carry that along.
+  const subs = isSub(s.cmd, s.cmd.script) ? path : s.cmd.subs
+  w.queue.splice(s.idx + 1, 0, ...inner.cmds.map((c) => ({ ...c, op: c.op === '' ? s.cmd.op : c.op, ...(c.op === '' ? { joined: true } : {}), ...(fed.length ? { fed } : {}), script: path, ...(subs ? { subs } : {}), ...(c.argv.length ? { assigns: { ...outer, ...c.assigns }, ...drop } : {}) })))
 }
 
 // A command the guard does not model that names a tool among its arguments runs it out of sight.
@@ -383,6 +387,12 @@ function outputWords(cmd: Simple): string[] {
   return [...u.argv.slice(modeled ? 1 : 0), ...Object.values(u.assigns), ...(cmd.input ?? [])]
 }
 
+// Whether a queue entry belongs to a substitution, seen from a command of the wrapper script `reader`. The first
+// command of a script repeats the wrapper's `$(`, but is no substitution for the rest of that script.
+function isSub(cmd: Simple, reader = ''): boolean {
+  return (cmd.op === '$(' && !cmd.joined) || (cmd.subs ?? '').length > reader.length
+}
+
 // Literal words are evidence about piped text, not an evaluation of the producer's output. Include all
 // stages through pass-through commands; substitutions are queued separately and do not break a pipeline.
 function pipedWords(w: Walk, s: Pick<Step, 'cmd' | 'idx'>): string[] {
@@ -391,16 +401,18 @@ function pipedWords(w: Walk, s: Pick<Step, 'cmd' | 'idx'>): string[] {
   let idx = s.idx
   // A nested input executor may consume the enclosing command's stdin (for example tee >(xargs env)).
   if (cmd.op === '$(') {
-    while (idx > 0 && w.queue[idx - 1]!.op === '$(') idx--
-    while (idx < w.queue.length - 1 && w.queue[idx]!.op === '$(') {
+    const nestedAt = (k: number) => w.queue[k]!.op === '$(' || !!w.queue[k]!.subs
+    while (idx > 0 && nestedAt(idx - 1)) idx--
+    while (idx < w.queue.length - 1 && nestedAt(idx)) {
       const nested = w.queue[idx++]!
       words.push(...nested.argv, ...Object.values(nested.assigns), ...(nested.input ?? []))
     }
     cmd = w.queue[idx]!
     words.push(...(cmd.input ?? []))
   }
+  const reader = cmd
   while (SINGLE_PIPE.test(cmd.op)) {
-    do { idx-- } while (idx >= 0 && w.queue[idx]!.op === '$(')
+    do { idx-- } while (idx >= 0 && isSub(w.queue[idx]!, reader.script))
     if (idx < 0) break
     cmd = w.queue[idx]!
     // Group output is not evaluated: conservatively check the enclosing command's literal words.
@@ -408,7 +420,7 @@ function pipedWords(w: Walk, s: Pick<Step, 'cmd' | 'idx'>): string[] {
       return w.queue.flatMap((c) => [...c.argv, ...Object.values(c.assigns), ...(c.input ?? [])])
     }
     // Every command of a wrapper script (`bash -c 'a; b' | ...`) prints into the pipe.
-    const inner = scriptEntries(w, idx, s.cmd)
+    const inner = scriptEntries(w, idx, reader)
     if (inner.length) {
       const grouped = inner.some((c) => CLOSERS.has(c.argv[0] ?? '') || c.op.includes(')'))
       words.push(...inner.flatMap((c) => grouped ? [...c.argv, ...Object.values(c.assigns), ...(c.input ?? [])] : outputWords(c)))
@@ -440,15 +452,22 @@ function groupWords(cmd: Simple): readonly string[] {
 // The queue entry after `idx` that is not one of the substitutions of the next command.
 function nextOp(w: Walk, idx: number): string {
   let k = idx + 1
-  while (w.queue[k]?.op === '$(') k++
+  while (w.queue[k] && isSub(w.queue[k]!, w.queue[idx]!.script)) k++
   return w.queue[k]?.op ?? ''
 }
 
 // The literal words of the input redirects of the command at `idx`, on any descriptor.
 function redirectWords(w: Walk, idx: number): string[] {
   const cmd = w.queue[idx]!
+  // A last `< file` drops the text before it, unless a leftover word shows that the text is on another descriptor.
+  if ((cmd.stdin === 'null' || cmd.stdin === 'file') && !cmd.argv.some(isDescriptorWord)) return []
   const words = [...(cmd.input ?? [])]
-  if (cmd.process) for (let k = idx - 1; w.queue[k]?.op === '$('; k--) words.push(...outputWords(w.queue[k]!))
+  if (cmd.process) for (let k = idx - 1; k >= 0 && isSub(w.queue[k]!, cmd.script); k--) {
+    // The commands of a followed script stand after it and are read on their own.
+    const next = w.queue[k + 1]!
+    const followed = next.joined && (next.script ?? '').length > (w.queue[k]!.script ?? '').length
+    if (!followed) words.push(...outputWords(w.queue[k]!))
+  }
   return words
 }
 
@@ -478,7 +497,7 @@ function certainExec(w: Walk, idx: number, opener = false): number {
   let onlyAnd = true
   for (let j = idx - 1; j >= 0; j--) {
     const cmd = w.queue[j]!
-    if (cmd.op === '$(') continue
+    if (isSub(cmd, own.script)) continue
     if (!/^(?:&&|;|\n)\n*$/.test(op)) return -1
     if (!op.startsWith('&&')) onlyAnd = false
     if ((cmd.script ?? '') !== (own.script ?? '') || cmd.again !== own.again) return -1
@@ -498,11 +517,11 @@ function certainExec(w: Walk, idx: number, opener = false): number {
 // What a pipeline stage may pass on from the stdin of the stages before it.
 function previousStage(w: Walk, idx: number): string[] {
   let p = idx - 1
-  while (p >= 0 && w.queue[p]!.op === '$(') p--
+  while (p >= 0 && isSub(w.queue[p]!, w.queue[idx]!.script)) p--
   if (p < 0) return []
   // A wrapper script passes on what any of its commands print, and so does a substitution in the stage's words.
   let from = p - Math.max(scriptEntries(w, p, w.queue[idx]!).length - 1, 0)
-  while (from > 0 && w.queue[from - 1]!.op === '$(') from--
+  while (from > 0 && isSub(w.queue[from - 1]!, w.queue[idx]!.script)) from--
   const words: string[] = []
   for (let k = p; k >= from; k--) {
     const cmd = w.queue[k]!
@@ -519,13 +538,23 @@ function previousStage(w: Walk, idx: number): string[] {
 // `{ ssh host; } <<< text`, `echo text | while read x; do ssh host; done`. The search goes outward and stops at the
 // first redirect or pipe, which replaces what lies further out.
 function inheritedWords(w: Walk, idx: number): string[] {
+  if (w.inherited.size !== w.queue.length) w.inherited = { size: w.queue.length, words: new Map() }
+  const known = w.inherited.words.get(idx)
+  if (known) return known
+  // The words are only searched for names, so one copy of each is enough and keeps long pipelines cheap.
+  const words = [...new Set(findInherited(w, idx))]
+  w.inherited.words.set(idx, words)
+  return words
+}
+
+function findInherited(w: Walk, idx: number): string[] {
   const own = w.queue[idx]!
   if (replacesStdin(own)) return []
-  if (own.op === '$(') {
+  if (isSub(own, own.script)) {
     // A substitution shares the stdin of the command that holds it, which follows it in the queue.
     let owner = idx
-    while (owner < w.queue.length - 1 && w.queue[owner]!.op === '$(') owner++
-    return w.queue[owner]!.op === '$(' ? [] : [...(w.queue[owner]!.input ?? []), ...inheritedWords(w, owner)]
+    while (owner < w.queue.length - 1 && isSub(w.queue[owner]!, own.script)) owner++
+    return isSub(w.queue[owner]!, own.script) ? [] : [...(w.queue[owner]!.input ?? []), ...inheritedWords(w, owner)]
   }
   // A pipe before `| ( {` feeds the outermost of the groups that open there, or the command when none does.
   const piped = (cmd: Simple, op = cmd.op) => !cmd.joined && SINGLE_PIPE.test(op) && !/\([^|]*$/.test(op)
@@ -540,7 +569,7 @@ function inheritedWords(w: Walk, idx: number): string[] {
   const script = own.script ?? ''
   const inside = (cmd: Simple) => (cmd.script ?? '').startsWith(script)
   // A substitution has its own groups, and a repeated loop body has no opening word.
-  const skip = (cmd: Simple) => cmd.op === '$(' || cmd.again === true
+  const skip = (cmd: Simple) => isSub(cmd, script) || cmd.again === true
   // A pipeline stage or background job runs in a process of its own.
   const forked = (j: number) => SINGLE_PIPE.test(nextOp(w, j)) || SINGLE_AMP.test(nextOp(w, j))
   // The enclosing groups from the inside out, and the `exec <<< text` words set in each; the last entry is outside all.
@@ -637,9 +666,7 @@ function inheritedWords(w: Walk, idx: number): string[] {
 
 // Everything literal that may reach a command's stdin: its own input, its pipe and what surrounds it.
 function stdinWords(w: Walk, s: Step): string[] {
-  // A last `< file` drops the text before it, unless a leftover word shows that the text is on another descriptor.
-  const dropped = (s.cmd.stdin === 'null' || s.cmd.stdin === 'file') && !s.argv.some(isDescriptorWord)
-  return [...(dropped ? [] : redirectWords(w, s.idx)), ...pipedWords(w, s), ...inheritedWords(w, s.idx)]
+  return [...new Set([...redirectWords(w, s.idx), ...pipedWords(w, s), ...inheritedWords(w, s.idx)])]
 }
 
 // `ssh [options] host command...` runs the command on the host. A literal command is followed like `bash -c`, but its
@@ -790,7 +817,7 @@ export function extractCalls(src: string, startDir: string, home: string): Parse
   const first = tokenize(src)
   const w: Walk = {
     queue: [...first.cmds], calls: [], remote: [], st: newProcState(startDir, home), opaque: [], local: [], chain: 0, joinNext: false, depth: 0, loops: [],
-    kube: false, workspace: false, written: new Set(),
+    kube: false, workspace: false, written: new Set(), inherited: { size: 0, words: new Map() },
   }
   if (!first.ok) mark(w, 'a quote or substitution that does not close, or nesting deeper than 4')
   for (const why of first.opaque) mark(w, why)

@@ -114,6 +114,14 @@ test('pathological input never throws, and an overlong command is not ok', () =>
   expect(extractCalls('true; '.repeat(2100) + 'git commit -m x', CWD, HOME).ok).toBe(false)
 })
 
+test('a long pipeline of substitutions or scripts is followed in bounded time', () => {
+  for (const stage of ['cat $(cat)', "bash -c 'cat; cat'", "cat < <(bash -c 'cat; cat')"]) {
+    const t0 = Date.now()
+    extractCalls(`echo x | ${`${stage} | `.repeat(40)}awk '{print}'`, CWD, HOME)
+    expect(Date.now() - t0).toBeLessThan(1000)
+  }
+})
+
 test('kubectl, helm, terraform and tofu calls carry their verb, environment and directory', () => {
   const k = only(infra('kubectl --context prod-eu -n x apply -f a.yaml'))
   expect([k.tool, k.sub, k.context, k.dir]).toEqual(['kubectl', 'apply', 'prod-eu', CWD])

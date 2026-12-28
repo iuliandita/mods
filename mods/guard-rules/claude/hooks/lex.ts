@@ -8,6 +8,7 @@ import { liftAssigns } from './words'
 // `fed` holds the words a wrapper (`bash -c`, `eval`) passes on as stdin to the commands of its script, and `joined`
 // marks a script's first command, which repeats the wrapper's `op`.
 // `script` is the path of wrapper scripts a command came from: `e` for `eval`, which runs in the same shell, else `s`.
+// `subs` is the longest such path whose wrapper is itself part of a substitution (`$(bash -c 'a; b')`).
 // `stdin` marks the last redirect of descriptor 0: from a heredoc or here-string (`text`), `/dev/null`, a literal file, a process
 // substitution or another descriptor (`copy`), or `other`, which may still be the stdin of the command around it
 // (`< /dev/stdin`, `< "$f"`). `process` marks a process substitution as input of any descriptor; its commands are
@@ -29,6 +30,7 @@ export type Simple = {
   fed?: string[]
   joined?: boolean
   script?: string
+  subs?: string
   stdin?: 'text' | 'null' | 'file' | 'process' | 'copy' | 'other'
   process?: boolean
 }
