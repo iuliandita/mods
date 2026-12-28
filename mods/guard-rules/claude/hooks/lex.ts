@@ -367,12 +367,12 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
       }
       const raw = src.slice(start, i)
       const name = raw.replace(/\\\n/g, '').replace(/["'\\]/g, '')
-      // `<>` opens stdin too, and `0>&3` is `<&3`.
-      if ((op === '<' || op === '<>' || op === '<&' || (op === '>&' && zero)) && forStdin) {
+      // `<>` and `0>` open stdin too, and `0>&3` is `<&3`.
+      if ((op === '<' || op === '<>' || op === '<&' || (zero && op.startsWith('>'))) && forStdin) {
         // `<&0` may be spelled `<&00` or `<&$'0'`.
         if (op.endsWith('&') && /^(?:\$(?=['"]))?['"\\]*0['"\\0]*$/.test(raw.replace(/\\\n/g, ''))) own = true
         else if (src.startsWith('<(', start)) setStdin('process')
-        else if (op.endsWith('&')) setStdin('copy')
+        else if (op.endsWith('&')) setStdin(name === '-' ? 'null' : 'copy')
         else if (/[$`*?[{]/.test(raw) || (/^\/+(?:dev|proc)\/|(?:^|\/)(?:stdin|fd\/\d+)$/.test(name) && name !== '/dev/null')) setStdin('other')
         else setStdin(name === '/dev/null' ? 'null' : 'file')
       }

@@ -54,9 +54,10 @@ const STRAIGHT_WORDS = new Set(['{', 'do', 'then', 'else'])
 const GROUP_WORDS = new Set([...OPENERS, ...CLOSERS, 'do', 'then', 'else', 'elif', '!', 'time'])
 const NO_WORDS: readonly string[] = []
 // Commands that never read their stdin.
-const NO_STDIN = new Set(['echo', 'printf', 'true', ':', 'pwd', 'ls', 'date', 'find'])
-// Commands that read it only when an argument says so (`-`, `--stdin`, `--input=-`), and the git verbs that do not.
-const STDIN_ON_REQUEST = new Set(['gh', 'glab', 'tea', 'fj', ...INFRA_TOOLS])
+const NO_STDIN = new Set(['echo', 'printf', 'true', ':', 'pwd', 'ls'])
+// Commands that read it only when an argument says so (`-`, `--stdin`, `-it`, `find -exec`), and the git verbs that do not.
+const STDIN_ARGUMENT = /(?:^|=)-$|^-[A-Za-z]-$|stdin|^-(?:i|it|ti)$|^-(?:exec|ok|files0-from)|^(?:ssh|console)$/
+const STDIN_ON_REQUEST = new Set(['date', 'find', 'gh', 'glab', 'tea', 'fj', ...INFRA_TOOLS])
 const GIT_NO_STDIN = new Set(['add', 'branch', 'checkout', 'clone', 'describe', 'diff', 'fetch', 'log', 'ls-files', 'ls-remote', 'ls-tree', 'merge', 'merge-base', 'pull', 'push', 'remote', 'restore', 'rev-parse', 'show', 'stash', 'status', 'switch', 'tag', 'worktree'])
 const SINGLE_AMP = /(?:^|[^&])&(?:[^&]|$)/
 const MAX_FANOUT = 16
@@ -550,7 +551,7 @@ function passesStdin(w: Walk, idx: number): boolean {
   if (name === 'cat') return !namesOnlyFiles(argv.slice(1))
   if (awkIgnoresStdin({ name, argv, dyn: cmd.dyn ?? [] })) return false
   if (STDIN_ON_REQUEST.has(name) || (name === 'git' && GIT_NO_STDIN.has(argv[argv[1] === '-C' ? 3 : 1] ?? ''))) {
-    return argv.some((a) => /(?:^|=)-$|^-[A-Za-z]-$|stdin/.test(a))
+    return argv.some((a) => STDIN_ARGUMENT.test(a))
   }
   return !NO_STDIN.has(name)
 }
@@ -619,7 +620,11 @@ function previousStage(w: Walk, idx: number): string[] {
 // first level with a redirect or pipe, which replaces what lies further out.
 // With `before`, it is what the command would read without redirects of its own, as its substitutions do.
 function inheritedWords(w: Walk, idx: number, before = false): string[] {
-  if (w.inherited.size !== w.queue.length) w.inherited = { size: w.queue.length, words: new Map() }
+  if (w.inherited.size !== w.queue.length) {
+    w.inherited = { size: w.queue.length, words: new Map() }
+    // The search recurses once per pipeline stage. Answers for earlier commands first keep the stack flat.
+    for (let j = 0; j < idx; j += 100) inheritedWords(w, j)
+  }
   const key = before ? -1 - idx : idx
   const known = w.inherited.words.get(key)
   if (known) return known

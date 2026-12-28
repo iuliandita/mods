@@ -1229,13 +1229,13 @@ function tokenize(src, depth = 0) {
       }
       const raw = src.slice(start, i);
       const name = raw.replace(/\\\n/g, "").replace(/["'\\]/g, "");
-      if ((op === "<" || op === "<>" || op === "<&" || op === ">&" && zero) && forStdin) {
+      if ((op === "<" || op === "<>" || op === "<&" || zero && op.startsWith(">")) && forStdin) {
         if (op.endsWith("&") && /^(?:\$(?=['"]))?['"\\]*0['"\\0]*$/.test(raw.replace(/\\\n/g, "")))
           own = true;
         else if (src.startsWith("<(", start))
           setStdin("process");
         else if (op.endsWith("&"))
-          setStdin("copy");
+          setStdin(name === "-" ? "null" : "copy");
         else if (/[$`*?[{]/.test(raw) || /^\/+(?:dev|proc)\/|(?:^|\/)(?:stdin|fd\/\d+)$/.test(name) && name !== "/dev/null")
           setStdin("other");
         else
@@ -1878,8 +1878,9 @@ var CLOSERS = new Set(["}", "fi", "done", "esac"]);
 var STRAIGHT_WORDS = new Set(["{", "do", "then", "else"]);
 var GROUP_WORDS = new Set([...OPENERS, ...CLOSERS, "do", "then", "else", "elif", "!", "time"]);
 var NO_WORDS = [];
-var NO_STDIN = new Set(["echo", "printf", "true", ":", "pwd", "ls", "date", "find"]);
-var STDIN_ON_REQUEST = new Set(["gh", "glab", "tea", "fj", ...INFRA_TOOLS]);
+var NO_STDIN = new Set(["echo", "printf", "true", ":", "pwd", "ls"]);
+var STDIN_ARGUMENT = /(?:^|=)-$|^-[A-Za-z]-$|stdin|^-(?:i|it|ti)$|^-(?:exec|ok|files0-from)|^(?:ssh|console)$/;
+var STDIN_ON_REQUEST = new Set(["date", "find", "gh", "glab", "tea", "fj", ...INFRA_TOOLS]);
 var GIT_NO_STDIN = new Set(["add", "branch", "checkout", "clone", "describe", "diff", "fetch", "log", "ls-files", "ls-remote", "ls-tree", "merge", "merge-base", "pull", "push", "remote", "restore", "rev-parse", "show", "stash", "status", "switch", "tag", "worktree"]);
 var SINGLE_AMP = /(?:^|[^&])&(?:[^&]|$)/;
 var MAX_FANOUT = 16;
@@ -2336,7 +2337,7 @@ function passesStdin(w, idx) {
   if (awkIgnoresStdin({ name, argv, dyn: cmd.dyn ?? [] }))
     return false;
   if (STDIN_ON_REQUEST.has(name) || name === "git" && GIT_NO_STDIN.has(argv[argv[1] === "-C" ? 3 : 1] ?? "")) {
-    return argv.some((a) => /(?:^|=)-$|^-[A-Za-z]-$|stdin/.test(a));
+    return argv.some((a) => STDIN_ARGUMENT.test(a));
   }
   return !NO_STDIN.has(name);
 }
@@ -2397,8 +2398,11 @@ function previousStage(w, idx) {
   return words;
 }
 function inheritedWords(w, idx, before = false) {
-  if (w.inherited.size !== w.queue.length)
+  if (w.inherited.size !== w.queue.length) {
     w.inherited = { size: w.queue.length, words: new Map };
+    for (let j = 0;j < idx; j += 100)
+      inheritedWords(w, j);
+  }
   const key = before ? -1 - idx : idx;
   const known = w.inherited.words.get(key);
   if (known)
