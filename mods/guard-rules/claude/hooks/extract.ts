@@ -445,7 +445,7 @@ function previousStage(w: Walk, idx: number): string[] {
   const grouped = CLOSERS.has(cmd.argv[0] ?? '') || nextOp(w, p).includes(')')
   const { argv } = unwrap(cmd)
   const name = basename(argv[0] ?? '')
-  const ignoresStdin = NO_STDIN.has(name) || INFRA_TOOLS.has(name) || (name === 'cat' && argv.length > 1 && argv.slice(1).every((a) => !a.startsWith('-') && !a.startsWith('/dev/')))
+  const ignoresStdin = NO_STDIN.has(name) || INFRA_TOOLS.has(name) || (name === 'cat' && namesOnlyFiles(argv.slice(1)))
   return !grouped && ignoresStdin ? [] : inheritedWords(w, p)
 }
 
@@ -668,9 +668,12 @@ function awkIgnoresStdin(s: Step): boolean {
   }
   // No pipe, function, special variable or special file that could read stdin or start a command.
   if (/[|@]|getline|system|SYMTAB|FUNCTAB|ARG[CV]|\/(?:dev|proc)\//.test(s.argv[i] ?? '')) return false
-  // Every operand must be a plain file name. A bare number may be the descriptor of `3<<< text`, which the lexer leaves
-  // as a word, and so is `{name}`; `x=1` is an assignment.
-  const files = s.argv.slice(i + 1)
+  return namesOnlyFiles(s.argv.slice(i + 1))
+}
+
+// Every operand is a plain file name, so the command does not read stdin. A bare number may be the descriptor of
+// `3<<< text`, which the lexer leaves as a word, and so is `{name}`; `x=1` is an assignment for awk.
+function namesOnlyFiles(files: string[]): boolean {
   return files.length > 0 && files.every((a) => /^[\w./~][\w./~+-]*$/.test(a) && !/^\d+$/.test(a) && (a === '/dev/null' || !/(?:^|\/)(?:dev|proc|fd|stdin)(?:\/|$)/.test(a)))
 }
 
