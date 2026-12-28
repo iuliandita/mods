@@ -170,23 +170,26 @@ function advance(w: Walk, cmd: Simple): void {
 }
 
 // At `done`, queues the loop body once more for the back edge: it runs again after any state it changed. The condition
-// of a `while` or `until` loop does too, without its opening word.
+// of a `while` or `until` loop is read again too, without its opening word, when an `exec` may have changed its stdin.
 function expandLoop(w: Walk, cmd: Simple, idx: number): void {
   const raw = cmd.argv[0]
   if (raw === 'do') w.loops.push(idx)
   if (raw !== 'done' || !w.loops.length) return
-  let start = w.loops.pop()!
-  const at = conditionStart(w, start)
+  const body = w.loops.pop()!
+  let start = body
+  const opener = conditionStart(w, body)
+  const at = opener !== undefined && w.queue.slice(opener, idx).some((c) => c.argv.includes('exec')) ? opener : undefined
   const head = w.queue[at ?? start]!
   const drop = at === undefined ? 0 : head.argv.findLastIndex((a, i) => (a === 'while' || a === 'until') && i < groupWords(head).length) + 1
   if (at !== undefined) start = at
-  // The substitutions of the first command stand before it.
+  // The substitutions of the first command stand before it, and are read again too.
   const lead = start
   while (start > 0 && isSub(w.queue[start - 1]!, head.script)) start--
-  if (!cmd.again && w.queue.length < MAX_QUEUE) w.queue.splice(idx + 1, 0, ...w.queue.slice(start, idx + 1).map((c, i) => ({
-    ...c, again: true, ...(i === lead - start ? { op: ';', argv: c.argv.slice(drop), ...(c.dyn ? { dyn: c.dyn.slice(drop) } : {}) } : {}),
+  if (cmd.again || cmd.replay) return
+  if (w.queue.length < MAX_QUEUE) w.queue.splice(idx + 1, 0, ...w.queue.slice(start, idx + 1).map((c, i) => ({
+    ...c, again: true, ...(start + i < body ? { reread: true } : {}), ...(i === lead - start ? { op: ';', argv: c.argv.slice(drop), ...(c.dyn ? { dyn: c.dyn.slice(drop) } : {}) } : {}),
   })))
-  else if (!cmd.again) mark(w, 'a loop too large to follow')
+  else mark(w, 'a loop too large to follow')
 }
 
 // The command that opens the `while` or `until` loop whose `do` stands at `idx`; undefined for other loops.
@@ -335,7 +338,7 @@ function inlineScript(w: Walk, s: Step): void {
   const path = `${s.cmd.script ?? ''}${name === 'eval' ? 'e' : 's'}${s.idx}/`
   // The connectors of the script hide that it stands in a substitution, so the entries carry that along.
   const subs = isSub(s.cmd, s.cmd.script) ? path : s.cmd.subs
-  w.queue.splice(s.idx + 1, 0, ...inner.cmds.map((c) => ({ ...c, op: c.op === '' ? s.cmd.op : c.op, ...(c.op === '' ? { joined: true } : {}), ...(fed.length ? { fed } : {}), script: path, ...(s.cmd.again ? { again: true } : {}), ...(subs ? { subs } : {}), ...(c.argv.length ? { assigns: { ...outer, ...c.assigns }, ...drop } : {}) })))
+  w.queue.splice(s.idx + 1, 0, ...inner.cmds.map((c) => ({ ...c, op: c.op === '' ? s.cmd.op : c.op, ...(c.op === '' ? { joined: true } : {}), ...(fed.length ? { fed } : {}), script: path, ...(s.cmd.again || s.cmd.replay ? { replay: true } : {}), ...(s.cmd.reread ? { reread: true } : {}), ...(subs ? { subs } : {}), ...(c.argv.length ? { assigns: { ...outer, ...c.assigns }, ...drop } : {}) })))
 }
 
 // A command the guard does not model that names a tool among its arguments runs it out of sight.
@@ -421,6 +424,9 @@ function isSub(cmd: Simple, reader = ''): boolean {
   return (cmd.op === '$(' && !cmd.joined) || (cmd.subs ?? '').length > reader.length
 }
 
+// Whether a queue entry only repeats a loop that `reader` is not in the repetition of.
+const repeats = (cmd: Simple, reader: Simple) => !!(cmd.again || cmd.replay) && !(reader.again || reader.replay)
+
 // Literal words are evidence about piped text, not an evaluation of the producer's output. Include all
 // stages through pass-through commands; substitutions are queued separately and do not break a pipeline.
 function pipedWords(w: Walk, s: Pick<Step, 'cmd' | 'idx'>): string[] {
@@ -441,7 +447,7 @@ function pipedWords(w: Walk, s: Pick<Step, 'cmd' | 'idx'>): string[] {
   const reader = cmd
   let { op } = cmd
   while (SINGLE_PIPE.test(op)) {
-    do { idx-- } while (idx >= 0 && (isSub(w.queue[idx]!, reader.script) || (w.queue[idx]!.again && !reader.again)))
+    do { idx-- } while (idx >= 0 && (isSub(w.queue[idx]!, reader.script) || repeats(w.queue[idx]!, reader)))
     if (idx < 0) break
     // Every command of a wrapper script (`bash -c 'a; b' | ...`) prints into the pipe.
     const inner = op.includes(')') ? [] : scriptEntries(w, idx, reader)
@@ -475,7 +481,7 @@ function pipeStage(w: Walk, idx: number, op: string, reader: Simple): { start: n
   let depth = [...op.split('|')[0]!].filter((c) => c === ')').length
   for (let j = idx; j >= 0; j--) {
     const cmd = w.queue[j]!
-    if (isSub(cmd, script) || (cmd.again && !reader.again) || (cmd.script ?? '').length > script.length) continue
+    if (isSub(cmd, script) || repeats(cmd, reader) || (cmd.script ?? '').length > script.length) continue
     if ((cmd.script ?? '') !== script) return undefined
     const group = groupWords(cmd)
     for (let k = group.length - 1; k >= 0; k--) {
@@ -606,7 +612,7 @@ function certainExec(w: Walk, idx: number, opener = false): number {
 // What a pipeline stage may pass on from the stdin of the stages before it.
 function previousStage(w: Walk, idx: number): string[] {
   let p = idx - 1
-  while (p >= 0 && (isSub(w.queue[p]!, w.queue[idx]!.script) || (w.queue[p]!.again && !w.queue[idx]!.again))) p--
+  while (p >= 0 && (isSub(w.queue[p]!, w.queue[idx]!.script) || repeats(w.queue[p]!, w.queue[idx]!))) p--
   if (p < 0) return []
   // A wrapper script passes on what any of its commands print, and so does a substitution in the stage's words.
   let from = p - Math.max(scriptEntries(w, p, w.queue[idx]!).length - 1, 0)
@@ -662,7 +668,7 @@ function findInherited(w: Walk, idx: number, before: boolean): string[] {
   const script = own.script ?? ''
   const inside = (cmd: Simple) => (cmd.script ?? '').startsWith(script)
   // A substitution has its own groups, and a repeated loop body has no opening word.
-  const skip = (cmd: Simple) => isSub(cmd, script) || cmd.again === true
+  const skip = (cmd: Simple) => isSub(cmd, script) || cmd.again === true || (cmd.replay === true && !own.replay)
   // A pipeline stage or background job runs in a process of its own.
   const forked = (j: number) => SINGLE_PIPE.test(nextOp(w, j)) || SINGLE_AMP.test(nextOp(w, j))
   // The enclosing groups from the inside out, and the `exec <<< text` words set in each; the last entry is outside all.
@@ -921,7 +927,15 @@ export function extractCalls(src: string, startDir: string, home: string): Parse
       mark(w, 'too many commands to follow')
       break
     }
-    advance(w, cmd)
+    if (cmd.reread) {
+      // Only what the command may read counts. Following its effects would move the directory of a loop that never repeats.
+      const s = flowOf(w, cmd, idx)
+      if (SHELLS.has(s.name) || s.name === 'eval' || s.name === 'secret-box') inlineScript(w, s)
+      else if (s.argv.length && !s.dyn[0] && !TOOLS.includes(s.name)) markOpaque(w, s)
+      continue
+    }
+    // The `)` that ends a condition closes nothing in the copy.
+    advance(w, cmd.again && w.queue[idx - 1]?.reread ? { ...cmd, op: ';' } : cmd)
     expandLoop(w, cmd, idx)
     w.st.proc.step(w.chain)
     const s = flowOf(w, cmd, idx)

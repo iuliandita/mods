@@ -122,6 +122,13 @@ test('a long pipeline of substitutions or scripts is followed in bounded time', 
   }
 })
 
+test('reading a loop condition again does not move the directory again', () => {
+  for (const body of [':', 'exec </dev/null']) {
+    const { calls } = extractCalls(`while cd nested && false; do ${body}; done; git commit -m sample`, CWD, HOME)
+    expect(calls.map((c) => c.dir).sort()).toEqual([CWD, `${CWD}/nested`])
+  }
+})
+
 test('kubectl, helm, terraform and tofu calls carry their verb, environment and directory', () => {
   const k = only(infra('kubectl --context prod-eu -n x apply -f a.yaml'))
   expect([k.tool, k.sub, k.context, k.dir]).toEqual(['kubectl', 'apply', 'prod-eu', CWD])

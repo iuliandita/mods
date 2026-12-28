@@ -3,7 +3,8 @@ import { liftAssigns } from './words'
 
 // `op` is the connector text before the command ('&&', '||', ';', '|', newline, ...; '$(' inside a substitution).
 // `unset`, `clear` and `chdir` carry an outer `env -u`/`env -i`/`env -C` into a `bash -c` script.
-// `again` marks a loop body queued a second time for the back edge.
+// `again` marks a loop body queued a second time for the back edge, and `reread` the condition queued with it.
+// `replay` marks the commands of a script (`eval`, `bash -c`) in such a second copy.
 // `dyn[i]` marks a word of `argv` that is not literal: built from a variable or substitution, or an unquoted glob or brace.
 // `fed` holds the words a wrapper (`bash -c`, `eval`) passes on as stdin to the commands of its script, and `joined`
 // marks a script's first command, which repeats the wrapper's `op`.
@@ -27,6 +28,8 @@ export type Simple = {
   loaded?: string
   chdir?: string[]
   again?: boolean
+  reread?: boolean
+  replay?: boolean
   fed?: string[]
   joined?: boolean
   script?: string

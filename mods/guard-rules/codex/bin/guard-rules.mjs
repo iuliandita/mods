@@ -1789,8 +1789,10 @@ function expandLoop(w, cmd, idx) {
     w.loops.push(idx);
   if (raw !== "done" || !w.loops.length)
     return;
-  let start = w.loops.pop();
-  const at = conditionStart(w, start);
+  const body = w.loops.pop();
+  let start = body;
+  const opener = conditionStart(w, body);
+  const at = opener !== undefined && w.queue.slice(opener, idx).some((c) => c.argv.includes("exec")) ? opener : undefined;
   const head = w.queue[at ?? start];
   const drop = at === undefined ? 0 : head.argv.findLastIndex((a, i) => (a === "while" || a === "until") && i < groupWords(head).length) + 1;
   if (at !== undefined)
@@ -1798,13 +1800,16 @@ function expandLoop(w, cmd, idx) {
   const lead = start;
   while (start > 0 && isSub(w.queue[start - 1], head.script))
     start--;
-  if (!cmd.again && w.queue.length < MAX_QUEUE)
+  if (cmd.again || cmd.replay)
+    return;
+  if (w.queue.length < MAX_QUEUE)
     w.queue.splice(idx + 1, 0, ...w.queue.slice(start, idx + 1).map((c, i) => ({
       ...c,
       again: true,
+      ...start + i < body ? { reread: true } : {},
       ...i === lead - start ? { op: ";", argv: c.argv.slice(drop), ...c.dyn ? { dyn: c.dyn.slice(drop) } : {} } : {}
     })));
-  else if (!cmd.again)
+  else
     mark(w, "a loop too large to follow");
 }
 function conditionStart(w, idx) {
@@ -1958,7 +1963,7 @@ function inlineScript(w, s) {
   const fed = stdinWords(w, s);
   const path = `${s.cmd.script ?? ""}${name === "eval" ? "e" : "s"}${s.idx}/`;
   const subs = isSub(s.cmd, s.cmd.script) ? path : s.cmd.subs;
-  w.queue.splice(s.idx + 1, 0, ...inner.cmds.map((c) => ({ ...c, op: c.op === "" ? s.cmd.op : c.op, ...c.op === "" ? { joined: true } : {}, ...fed.length ? { fed } : {}, script: path, ...s.cmd.again ? { again: true } : {}, ...subs ? { subs } : {}, ...c.argv.length ? { assigns: { ...outer, ...c.assigns }, ...drop } : {} })));
+  w.queue.splice(s.idx + 1, 0, ...inner.cmds.map((c) => ({ ...c, op: c.op === "" ? s.cmd.op : c.op, ...c.op === "" ? { joined: true } : {}, ...fed.length ? { fed } : {}, script: path, ...s.cmd.again || s.cmd.replay ? { replay: true } : {}, ...s.cmd.reread ? { reread: true } : {}, ...subs ? { subs } : {}, ...c.argv.length ? { assigns: { ...outer, ...c.assigns }, ...drop } : {} })));
 }
 function markSwitch(w, s) {
   const words = s.argv.slice(1);
@@ -2043,6 +2048,7 @@ function outputWords(cmd) {
 function isSub(cmd, reader = "") {
   return cmd.op === "$(" && !cmd.joined || (cmd.subs ?? "").length > reader.length;
 }
+var repeats = (cmd, reader) => !!(cmd.again || cmd.replay) && !(reader.again || reader.replay);
 function pipedWords(w, s) {
   const words = [];
   let cmd = s.cmd;
@@ -2063,7 +2069,7 @@ function pipedWords(w, s) {
   while (SINGLE_PIPE.test(op)) {
     do {
       idx--;
-    } while (idx >= 0 && (isSub(w.queue[idx], reader.script) || w.queue[idx].again && !reader.again));
+    } while (idx >= 0 && (isSub(w.queue[idx], reader.script) || repeats(w.queue[idx], reader)));
     if (idx < 0)
       break;
     const inner = op.includes(")") ? [] : scriptEntries(w, idx, reader);
@@ -2095,7 +2101,7 @@ function pipeStage(w, idx, op, reader) {
   let depth = [...op.split("|")[0]].filter((c) => c === ")").length;
   for (let j = idx;j >= 0; j--) {
     const cmd = w.queue[j];
-    if (isSub(cmd, script) || cmd.again && !reader.again || (cmd.script ?? "").length > script.length)
+    if (isSub(cmd, script) || repeats(cmd, reader) || (cmd.script ?? "").length > script.length)
       continue;
     if ((cmd.script ?? "") !== script)
       return;
@@ -2222,7 +2228,7 @@ function certainExec(w, idx, opener = false) {
 }
 function previousStage(w, idx) {
   let p = idx - 1;
-  while (p >= 0 && (isSub(w.queue[p], w.queue[idx].script) || w.queue[p].again && !w.queue[idx].again))
+  while (p >= 0 && (isSub(w.queue[p], w.queue[idx].script) || repeats(w.queue[p], w.queue[idx])))
     p--;
   if (p < 0)
     return [];
@@ -2272,7 +2278,7 @@ function findInherited(w, idx, before) {
     return redirectWords(w, exec);
   const script = own.script ?? "";
   const inside = (cmd) => (cmd.script ?? "").startsWith(script);
-  const skip = (cmd) => isSub(cmd, script) || cmd.again === true;
+  const skip = (cmd) => isSub(cmd, script) || cmd.again === true || cmd.replay === true && !own.replay;
   const forked = (j) => SINGLE_PIPE.test(nextOp(w, j)) || SINGLE_AMP.test(nextOp(w, j));
   const openers = [];
   const execs = [[]];
@@ -2556,7 +2562,15 @@ function extractCalls(src, startDir, home) {
       mark(w, "too many commands to follow");
       break;
     }
-    advance(w, cmd);
+    if (cmd.reread) {
+      const s = flowOf(w, cmd, idx);
+      if (SHELLS.has(s.name) || s.name === "eval" || s.name === "secret-box")
+        inlineScript(w, s);
+      else if (s.argv.length && !s.dyn[0] && !TOOLS.includes(s.name))
+        markOpaque(w, s);
+      continue;
+    }
+    advance(w, cmd.again && w.queue[idx - 1]?.reread ? { ...cmd, op: ";" } : cmd);
     expandLoop(w, cmd, idx);
     w.st.proc.step(w.chain);
     const s = flowOf(w, cmd, idx);
