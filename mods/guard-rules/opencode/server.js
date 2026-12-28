@@ -2442,6 +2442,16 @@ function findInherited(w, idx, before) {
   const inside = (cmd) => (cmd.script ?? "").startsWith(script);
   const skip = (cmd) => isSub(cmd, script) || cmd.again === true || cmd.replay === true && !own.replay;
   const forked = (j) => SINGLE_PIPE.test(nextOp(w, j)) || SINGLE_AMP.test(nextOp(w, j));
+  const scriptForked = (j) => {
+    let last = j;
+    for (let path = w.queue[j].script ?? "";path.length > script.length; path = path.replace(/[^/]*\/$/, "")) {
+      while ((w.queue[last + 1]?.script ?? "").startsWith(path))
+        last++;
+      if (forked(last))
+        return true;
+    }
+    return false;
+  };
   const openers = [];
   const execs = [[]];
   const closed = [];
@@ -2453,7 +2463,7 @@ function findInherited(w, idx, before) {
       continue;
     if (!inside(cmd))
       break;
-    if (j !== idx && isBareExec(cmd) && !forked(j) && !(cmd.script ?? "").slice(script.length).includes("s")) {
+    if (j !== idx && isBareExec(cmd) && !forked(j) && !scriptForked(j) && !(cmd.script ?? "").slice(script.length).includes("s")) {
       (closed.at(-1)?.words ?? execs.at(-1)).push(...redirectWords(w, j));
     }
     const opens = (fromPipe) => {
