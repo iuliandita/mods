@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-28
+
+`guard-rules` 2.0.1 in its Claude Code, Codex, and OpenCode manifests. The other plugins are unchanged.
+
+Codex users: the `guard-rules` plugin changed, so trust its hook again in `/hooks` after the update. `scripts/mods doctor` reports hooks that are still untrusted.
+
+### Fixed
+
+- `guard-rules` counts literal input given to an enclosing group, loop, `if`, subshell or `bash -c` script, or set by an earlier `exec <<<`, as input of the `ssh` inside it, so `{ ssh host; } <<< '...'` no longer passes without a check. The same holds for other commands that can run their input, such as `xargs`, `at` and `php`. `ssh -n`, `ssh -f`, `ssh -o StdinNull=yes` and a plain `awk 'program' file` are exempt (#247, #261).
+- Text that a `bash -c` script or a `< <(...)` may print from its arguments or a variable counts as input too, and so does every input redirect of a command, because zsh reads them all (#261).
+- On Claude Code, `modeUnparsed: ask` denies a command the guard cannot read when another plugin makes the call. Newer Claude Code versions run such a call without asking anyone (#256, #262).
+
+### Known gaps
+
+- The input check is conservative: some harmless commands get a warning they did not get before, mostly where an earlier command has already read the input.
+- A variable printed by a single command in a pipe is not resolved: `X='...'; echo "$X" | ssh host` passes, as before.
+- Input saved on another descriptor before stdin is replaced (`3<&0 </dev/null`) and then read back through `/dev/fd/3`, `exec <&3`, a substitution or a nested script still passes. So do input forms that only zsh has (#264). `limits.md` lists the details.
+
 ## [2.0.0] - 2026-12-23
 
 `guard-rules` 2.0.0 in its Claude Code, Codex, and OpenCode manifests: commands it cannot read now pass with a warning instead of being blocked. The other plugins are unchanged.
@@ -349,7 +367,8 @@ First collection prerelease. Individual plugin versions remain independent of th
   timer afterwards; `delegation-board` resets on `/clear` and prints a text table when its pane
   is not placed (Claude Desktop).
 
-[Unreleased]: https://github.com/iuliandita/mods/compare/v2.0.0...develop
+[Unreleased]: https://github.com/iuliandita/mods/compare/v2.0.1...develop
+[2.0.1]: https://github.com/iuliandita/mods/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/iuliandita/mods/compare/v1.1.4...v2.0.0
 [1.1.4]: https://github.com/iuliandita/mods/compare/v1.1.3...v1.1.4
 [1.1.3]: https://github.com/iuliandita/mods/compare/v1.1.2...v1.1.3
