@@ -39,6 +39,11 @@ def real_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
 
 
+def added_plugins() -> list[str]:
+    # newer Claude Code versions list their own plugins as <name>@builtin in every config
+    return [plugin for plugin in claude.installed() if not plugin.endswith("@builtin")]
+
+
 def test_install_roundtrip_against_a_throwaway_config(tmp_path: Path) -> None:
     root = tmp_path / "repo"
     write_mod(root, "demo", register_source=WITH_CATCH)
@@ -48,7 +53,7 @@ def test_install_roundtrip_against_a_throwaway_config(tmp_path: Path) -> None:
     assert "demo@iuliandita-mods" in claude.installed()
     code, payload = uninstall_mods(root, ["demo"], scope="user")
     assert code == 0, payload
-    assert claude.installed() == {}
+    assert added_plugins() == []
 
 
 def test_validate_passes_for_a_guard_with_catch(tmp_path: Path) -> None:
@@ -106,4 +111,4 @@ def test_private_mod_roundtrip_stays_out_of_the_public_catalog(tmp_path: Path) -
         assert "priv" not in public.read_text()
     code, payload = uninstall_mods(root, ["priv"], scope="user")
     assert code == 0, payload
-    assert claude.installed() == {}
+    assert added_plugins() == []
