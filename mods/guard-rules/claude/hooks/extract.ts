@@ -507,7 +507,7 @@ function scriptEntries(w: Walk, idx: number, reader: Simple): Simple[] {
 
 // The group words a command starts with: `do { ssh host` gives `{`, and `} } <<< text` gives both braces.
 function groupWords(cmd: Simple): readonly string[] {
-  const end = cmd.argv.findIndex((a, i, all) => !GROUP_WORDS.has(a) && !(a === '-p' && all[i - 1] === 'time'))
+  const end = cmd.argv.findIndex((a, i, all) => !GROUP_WORDS.has(a) && !((a === '-p' && all[i - 1] === 'time') || (a === '--' && /^(?:time|-p)$/.test(all[i - 1] ?? ''))))
   return end === 0 ? NO_WORDS : cmd.argv.slice(0, end === -1 ? undefined : end)
 }
 
@@ -566,7 +566,10 @@ const isDescriptorWord = (word: string) => isProcessRedirect(word) || /^(?:\d+|\
 
 // `exec` without a command, which redirects the shell itself.
 function isBareExec(cmd: Simple): boolean {
-  const [name, ...rest] = cmd.argv.slice(groupWords(cmd).length)
+  const words = cmd.argv.slice(groupWords(cmd).length)
+  // `command exec` and `builtin -- exec` are the same.
+  const at = words.findIndex((a) => a !== 'command' && a !== 'builtin' && a !== '--')
+  const [name, ...rest] = words.slice(at)
   return name === 'exec' && rest.every((a, i) => isDescriptorWord(a) || (a === '--' && !rest.slice(0, i).includes(a)))
 }
 

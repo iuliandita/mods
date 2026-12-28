@@ -448,6 +448,9 @@ export const ROWS: Row[] = [
   [`echo git status | time -p { true; awk '{print}'; }`, 'U'],
   [`exec -- <<< 'git status'; awk '{print}'`, 'U'],
   [`{ exec -- </dev/null && awk '{print}'; } <<< 'git status'`, 'A'],
+  [`command exec <<< 'git status'; awk '{print}'`, 'U'],
+  [`builtin -- exec <<< 'git status'; awk '{print}'`, 'U'],
+  [`time -- { awk '{print}'; } <<< 'git status'`, 'U'],
   // The condition of a loop runs again after its body.
   [`while awk 'NR {print; exit 1}'; do exec <<< 'git status'; done </dev/null`, 'U'],
   [`until { awk '{print}'; }; do exec <<< 'git status'; done </dev/null`, 'U'],

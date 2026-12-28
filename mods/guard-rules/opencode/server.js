@@ -2295,7 +2295,7 @@ function scriptEntries(w, idx, reader) {
   return w.queue.slice(from, idx + 1);
 }
 function groupWords(cmd) {
-  const end = cmd.argv.findIndex((a, i, all) => !GROUP_WORDS.has(a) && !(a === "-p" && all[i - 1] === "time"));
+  const end = cmd.argv.findIndex((a, i, all) => !GROUP_WORDS.has(a) && !(a === "-p" && all[i - 1] === "time" || a === "--" && /^(?:time|-p)$/.test(all[i - 1] ?? "")));
   return end === 0 ? NO_WORDS : cmd.argv.slice(0, end === -1 ? undefined : end);
 }
 function nextOp(w, idx) {
@@ -2346,7 +2346,9 @@ function replacesStdin(cmd) {
 var isProcessRedirect = (word) => word.startsWith(REDIRECT_MARK);
 var isDescriptorWord = (word) => isProcessRedirect(word) || /^(?:\d+|\{[A-Za-z_]\w*(?:\[[^\]]*\])?\})$/.test(word);
 function isBareExec(cmd) {
-  const [name, ...rest] = cmd.argv.slice(groupWords(cmd).length);
+  const words = cmd.argv.slice(groupWords(cmd).length);
+  const at = words.findIndex((a) => a !== "command" && a !== "builtin" && a !== "--");
+  const [name, ...rest] = words.slice(at);
   return name === "exec" && rest.every((a, i) => isDescriptorWord(a) || a === "--" && !rest.slice(0, i).includes(a));
 }
 function certainExec(w, idx, opener = false) {

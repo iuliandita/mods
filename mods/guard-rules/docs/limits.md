@@ -66,10 +66,11 @@ An earlier `exec` counts as replacing the input only in straight-line code (`exe
 where it may be skipped or fail, both inputs count.
 A redirect replaces the input of the groups around it, but not other input of the same command: bash keeps only the last
 redirect, while zsh reads them all in turn, after the pipe (`echo '...' | cat <<< text </dev/null`). The guard does not
-know which shell runs the command, so all of it counts, also inside a `bash -c` script. For the same reason an `exec <<<` at the end of a pipeline
-counts for the commands after it.
+know which shell runs the command, so all of it counts, also inside a `bash -c` script. For the same reason an
+`exec <<<` at the end of a pipeline counts for the commands after it.
 `<&3` counts the input of every group around it, because the guard does not track which one opened descriptor 3.
-Not followed: input saved on another descriptor before stdin is replaced (`3<&0 </dev/null`) and then read back through
+Not followed: group syntax that only zsh has (`repeat 2 { ... }`, `{ ... } always { ... }`, `if [[ ... ]] { ... }`), and
+input saved on another descriptor before stdin is replaced (`3<&0 </dev/null`) and then read back through
 a descriptor path (`</dev/fd/3`), `exec <&3`, a substitution, or a nested `bash -c` or `eval` script.
 
 ### When a command is unparsed
