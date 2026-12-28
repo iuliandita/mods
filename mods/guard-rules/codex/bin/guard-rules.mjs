@@ -967,12 +967,11 @@ function tokenize(src, depth = 0) {
     const keep = { cur, inWord, dyn, plain, quoted };
     cur = "";
     inWord = false;
-    const from = i;
     while (i < src.length && !isWordEnd(src[i])) {
       if (!part())
-        i++;
+        cur += src[i++];
     }
-    const text = cur || src.slice(from, i);
+    const text = cur;
     ({ cur, inWord, dyn, plain, quoted } = keep);
     return text;
   };
@@ -2172,7 +2171,8 @@ function passesStdin(w, idx) {
   const name = basename(argv[0] ?? "");
   if (name === "cat")
     return !namesOnlyFiles(argv.slice(1));
-  if (awkIgnoresStdin({ name, argv, dyn: cmd.dyn ?? [] }))
+  const step = { name, argv, dyn: (cmd.dyn ?? []).slice(-argv.length) };
+  if (awkIgnoresStdin(step) || name === "ssh" && sshIgnoresStdin(step))
     return false;
   if (STDIN_ON_REQUEST.has(name) || name === "git" && GIT_NO_STDIN.has(argv[argv[1] === "-C" ? 3 : 1] ?? "")) {
     return argv.some((a) => STDIN_ARGUMENT.test(a));
@@ -2360,7 +2360,7 @@ function findInherited(w, idx, before) {
     if (redirect?.other)
       named = true;
     if (opener.piped) {
-      words.push(...opener.j === idx ? [] : pipedWords(w, { cmd: w.queue[opener.j], idx: opener.j }), ...previousStage(w, opener.j));
+      words.push(...pipedWords(w, { cmd: w.queue[opener.j], idx: opener.j }), ...previousStage(w, opener.j));
       if (!anySource)
         return words;
     }

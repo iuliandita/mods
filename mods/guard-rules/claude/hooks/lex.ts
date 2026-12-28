@@ -276,11 +276,10 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
     const keep = { cur, inWord, dyn, plain, quoted }
     cur = ''
     inWord = false
-    const from = i
     while (i < src.length && !isWordEnd(src[i]!)) {
-      if (!part()) i++
+      if (!part()) cur += src[i++]
     }
-    const text = cur || src.slice(from, i)
+    const text = cur
     ;({ cur, inWord, dyn, plain, quoted } = keep)
     return text
   }

@@ -549,7 +549,8 @@ function passesStdin(w: Walk, idx: number): boolean {
   const { argv } = unwrap(cmd)
   const name = basename(argv[0] ?? '')
   if (name === 'cat') return !namesOnlyFiles(argv.slice(1))
-  if (awkIgnoresStdin({ name, argv, dyn: cmd.dyn ?? [] })) return false
+  const step = { name, argv, dyn: (cmd.dyn ?? []).slice(-argv.length) }
+  if (awkIgnoresStdin(step) || (name === 'ssh' && sshIgnoresStdin(step))) return false
   if (STDIN_ON_REQUEST.has(name) || (name === 'git' && GIT_NO_STDIN.has(argv[argv[1] === '-C' ? 3 : 1] ?? ''))) {
     return argv.some((a) => STDIN_ARGUMENT.test(a))
   }
@@ -743,9 +744,8 @@ function findInherited(w: Walk, idx: number, before: boolean): string[] {
     words.push(...(redirect?.words ?? []))
     if (redirect?.copies) anySource = true
     if (redirect?.other) named = true
-    // A pipe into a group is also the first command's own pipe, which its caller reads.
     if (opener.piped) {
-      words.push(...(opener.j === idx ? [] : pipedWords(w, { cmd: w.queue[opener.j]!, idx: opener.j })), ...previousStage(w, opener.j))
+      words.push(...pipedWords(w, { cmd: w.queue[opener.j]!, idx: opener.j }), ...previousStage(w, opener.j))
       if (!anySource) return words
     }
     if (redirect?.replaces && !anySource) return words
@@ -825,7 +825,7 @@ function sshCommandOptions(w: Walk, s: Step): void {
 
 // `ssh -n`, `ssh -f` and `ssh -o StdinNull=yes` read /dev/null instead of stdin. ssh takes options before and after the
 // host, up to the command or `--`, and keeps the first `StdinNull`.
-function sshIgnoresStdin(s: Step): boolean {
+function sshIgnoresStdin(s: Pick<Step, 'argv' | 'dyn'>): boolean {
   let host = false
   let configured = false
   for (let i = 1; i < s.argv.length; i++) {
