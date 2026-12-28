@@ -1,6 +1,6 @@
 import { REAL, UNKNOWN, type Flow, type Possible } from './flow'
 import { INFRA_TOOLS, parseGh, parseGit, parseInfra, SECRET_PLACEHOLDER, type Call, type InfraTool } from './calls'
-import { tokenize, type Simple } from './lex'
+import { REDIRECT_MARK, tokenize, type Simple } from './lex'
 import { basename, hasVariable } from './paths'
 import { applyAssign, applyCd, applyDeclare, applyExport, applyPopd, applyPushd, applySet, applyUnset, dirOf, move, newProcState, UNSET, type ProcState } from './state'
 import { IDENTITY_ENV, isDataWord, mayName, READ_ENV, TOOLS, toolWords } from './words'
@@ -53,8 +53,11 @@ const CLOSERS = new Set(['}', 'fi', 'done', 'esac'])
 const STRAIGHT_WORDS = new Set(['{', 'do', 'then', 'else'])
 const GROUP_WORDS = new Set([...OPENERS, ...CLOSERS, 'do', 'then', 'else', 'elif', '!', 'time'])
 const NO_WORDS: readonly string[] = []
-// Commands that never read their stdin, besides the infra tools.
-const NO_STDIN = new Set(['echo', 'printf', 'true', ':', 'pwd', 'ls', 'date', 'find', 'git', 'gh', 'glab', 'tea', 'fj'])
+// Commands that never read their stdin.
+const NO_STDIN = new Set(['echo', 'printf', 'true', ':', 'pwd', 'ls', 'date', 'find'])
+// Commands that read it only when an argument says so (`-`, `--stdin`, `--input=-`), and the git verbs that do not.
+const STDIN_ON_REQUEST = new Set(['gh', 'glab', 'tea', 'fj', ...INFRA_TOOLS])
+const GIT_NO_STDIN = new Set(['add', 'branch', 'checkout', 'clone', 'describe', 'diff', 'fetch', 'log', 'ls-files', 'ls-remote', 'ls-tree', 'merge', 'merge-base', 'pull', 'push', 'remote', 'restore', 'rev-parse', 'show', 'stash', 'status', 'switch', 'tag', 'worktree'])
 const SINGLE_AMP = /(?:^|[^&])&(?:[^&]|$)/
 const MAX_FANOUT = 16
 const MAX_QUEUE = 4000
@@ -520,7 +523,11 @@ function passesStdin(w: Walk, idx: number): boolean {
   if (CLOSERS.has(cmd.argv[0] ?? '') || nextOp(w, idx).includes(')')) return true
   const { argv } = unwrap(cmd)
   const name = basename(argv[0] ?? '')
-  return !(NO_STDIN.has(name) || INFRA_TOOLS.has(name) || (name === 'cat' && namesOnlyFiles(argv.slice(1))))
+  if (name === 'cat') return !namesOnlyFiles(argv.slice(1))
+  if (STDIN_ON_REQUEST.has(name) || (name === 'git' && GIT_NO_STDIN.has(argv[argv[1] === '-C' ? 3 : 1] ?? ''))) {
+    return argv.some((a) => /(?:^|=)-$|^-[A-Za-z]-$|stdin/.test(a))
+  }
+  return !NO_STDIN.has(name)
 }
 
 // A redirect that certainly replaces the stdin of the groups around the command.
@@ -529,7 +536,7 @@ function replacesStdin(cmd: Simple): boolean {
 }
 
 // What the lexer leaves in `argv` of `3<<< text`, `{name}<file` and `< <(...)`.
-const isProcessRedirect = (word: string) => word.startsWith('< <(')
+const isProcessRedirect = (word: string) => word.startsWith(REDIRECT_MARK)
 const isDescriptorWord = (word: string) => isProcessRedirect(word) || /^(?:\d+|\{[A-Za-z_]\w*(?:\[[^\]]*\])?\})$/.test(word)
 
 // `exec` without a command, which redirects the shell itself.

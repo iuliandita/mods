@@ -905,6 +905,7 @@ var EXPANDS = /[A-Za-z_{0-9@*#?$!-]/;
 function isPattern(plain) {
   return /[*?]/.test(plain) || /\[[^\]]*\]/.test(plain) || /\{[^{}]*(?:,|\.\.)[^{}]*\}/.test(plain);
 }
+var REDIRECT_MARK = "\x00< ";
 function tokenize(src, depth = 0) {
   const cmds = [];
   const opaque = [];
@@ -923,7 +924,7 @@ function tokenize(src, depth = 0) {
   let plain = "";
   let quoted = false;
   let nested = [];
-  let ok = true;
+  let ok = !src.includes("\x00");
   let cur = "";
   let inWord = false;
   let i = 0;
@@ -1224,7 +1225,7 @@ function tokenize(src, depth = 0) {
       const target = discardWord();
       if ((op === "<" || op === "<>") && src.startsWith("<(", start)) {
         process2 = true;
-        cur = "< ";
+        cur = REDIRECT_MARK;
       }
       const raw = src.slice(start, i);
       const name = raw.replace(/\\\n/g, "").replace(/["'\\]/g, "");
@@ -1877,7 +1878,9 @@ var CLOSERS = new Set(["}", "fi", "done", "esac"]);
 var STRAIGHT_WORDS = new Set(["{", "do", "then", "else"]);
 var GROUP_WORDS = new Set([...OPENERS, ...CLOSERS, "do", "then", "else", "elif", "!", "time"]);
 var NO_WORDS = [];
-var NO_STDIN = new Set(["echo", "printf", "true", ":", "pwd", "ls", "date", "find", "git", "gh", "glab", "tea", "fj"]);
+var NO_STDIN = new Set(["echo", "printf", "true", ":", "pwd", "ls", "date", "find"]);
+var STDIN_ON_REQUEST = new Set(["gh", "glab", "tea", "fj", ...INFRA_TOOLS]);
+var GIT_NO_STDIN = new Set(["add", "branch", "checkout", "clone", "describe", "diff", "fetch", "log", "ls-files", "ls-remote", "ls-tree", "merge", "merge-base", "pull", "push", "remote", "restore", "rev-parse", "show", "stash", "status", "switch", "tag", "worktree"]);
 var SINGLE_AMP = /(?:^|[^&])&(?:[^&]|$)/;
 var MAX_FANOUT = 16;
 var MAX_QUEUE = 4000;
@@ -2301,12 +2304,17 @@ function passesStdin(w, idx) {
     return true;
   const { argv } = unwrap(cmd);
   const name = basename(argv[0] ?? "");
-  return !(NO_STDIN.has(name) || INFRA_TOOLS.has(name) || name === "cat" && namesOnlyFiles(argv.slice(1)));
+  if (name === "cat")
+    return !namesOnlyFiles(argv.slice(1));
+  if (STDIN_ON_REQUEST.has(name) || name === "git" && GIT_NO_STDIN.has(argv[argv[1] === "-C" ? 3 : 1] ?? "")) {
+    return argv.some((a) => /(?:^|=)-$|^-[A-Za-z]-$|stdin/.test(a));
+  }
+  return !NO_STDIN.has(name);
 }
 function replacesStdin(cmd) {
   return cmd.stdin === "text" || cmd.stdin === "null" || cmd.stdin === "file" || cmd.stdin === "process";
 }
-var isProcessRedirect = (word) => word.startsWith("< <(");
+var isProcessRedirect = (word) => word.startsWith(REDIRECT_MARK);
 var isDescriptorWord = (word) => isProcessRedirect(word) || /^(?:\d+|\{[A-Za-z_]\w*(?:\[[^\]]*\])?\})$/.test(word);
 function isBareExec(cmd) {
   const [name, ...rest] = cmd.argv.slice(groupWords(cmd).length);

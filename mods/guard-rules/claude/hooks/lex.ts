@@ -45,6 +45,9 @@ function isPattern(plain: string): boolean {
   return /[*?]/.test(plain) || /\[[^\]]*\]/.test(plain) || /\{[^{}]*(?:,|\.\.)[^{}]*\}/.test(plain)
 }
 
+// Starts the word of `< <(...)`. A shell argument cannot contain a NUL, so no quoted text looks like it.
+export const REDIRECT_MARK = '\0< '
+
 // `opaque` names constructs the guard does not model (function definitions, arithmetic with substitutions).
 export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean; opaque: string[] } {
   const cmds: Simple[] = []
@@ -66,7 +69,7 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
   let plain = ''
   let quoted = false
   let nested: Simple[] = []
-  let ok = true
+  let ok = !src.includes('\0')
   let cur = ''
   let inWord = false
   let i = 0
@@ -360,7 +363,7 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
       if ((op === '<' || op === '<>') && src.startsWith('<(', start)) {
         // The substitution is read next as a word; the prefix tells it from an argument.
         process = true
-        cur = '< '
+        cur = REDIRECT_MARK
       }
       const raw = src.slice(start, i)
       const name = raw.replace(/\\\n/g, '').replace(/["'\\]/g, '')
