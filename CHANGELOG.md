@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [2.0.2] - 2026-12-28
+
+`statusline` 1.0.3 in its Claude Code and OpenCode manifests. The other plugins are unchanged.
+
+### Fixed
+
+- `statusline` draws several times faster on newer Claude Code versions, where calls inside a mod became slower (#268).
+
+### CI and tooling
+
+- CI tests against Claude Code 2.1.354 (#240). The install tests ignore the plugins that Claude Code ships itself (#267).
+
 ## [2.0.1] - 2026-12-28
 
 `guard-rules` 2.0.1 in its Claude Code, Codex, and OpenCode manifests. The other plugins are unchanged.
@@ -10,10 +22,10 @@ Codex users: the `guard-rules` plugin changed, so trust its hook again in `/hook
 
 ### Fixed
 
-- `guard-rules` counts literal input given to an enclosing group, loop, `if`, subshell or `bash -c` script, or set by an earlier `exec <<<`, as input of the `ssh` inside it, so `{ ssh host; } <<< '...'` no longer passes without a check. The same holds for other commands that can run their input, such as `xargs`, `at` and `php`. `ssh -n`, `ssh -f`, `ssh -o StdinNull=yes` and a plain `awk 'program' file` are exempt (#247, #261).
+- `guard-rules` counts literal input given to an enclosing group, loop, `if`, subshell or `bash -c` script, or set by an earlier `exec <<<`, as input of the `ssh` inside it, so `{ ssh host; } <<< '...'` no longer passes without a check. The same holds for other commands that can run their input, such as `xargs`, `at` and `php`. `ssh -n`, `ssh -f`, `ssh -o StdinNull=yes` and a plain `awk 'program' file` do not count input they inherit this way; input piped straight into them still counts (#247, #261).
 - Text that a `bash -c` script or a `< <(...)` may print from its arguments or a variable counts as input too, and so does every input redirect of a command, because zsh reads them all (#261).
 - A group in a pipe no longer counts the commands after it, so `{ echo hello; } | xargs wc -l; git status` passes without a warning. A quoted number before a redirect (`'0'<<< text`) is read as an argument (#261).
-- On Claude Code, `modeUnparsed: ask` denies a command the guard cannot read when another plugin makes the call. Newer Claude Code versions run such a call without asking anyone (#256, #262).
+- On Claude Code, `modeUnparsed: ask` now denies a command the guard cannot read when another plugin makes the call, because newer Claude Code versions would run it without asking anyone (#256, #262).
 
 ### Known gaps
 
@@ -374,7 +386,8 @@ First collection prerelease. Individual plugin versions remain independent of th
   timer afterwards; `delegation-board` resets on `/clear` and prints a text table when its pane
   is not placed (Claude Desktop).
 
-[Unreleased]: https://github.com/iuliandita/mods/compare/v2.0.1...develop
+[Unreleased]: https://github.com/iuliandita/mods/compare/v2.0.2...develop
+[2.0.2]: https://github.com/iuliandita/mods/compare/v2.0.1...v2.0.2
 [2.0.1]: https://github.com/iuliandita/mods/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/iuliandita/mods/compare/v1.1.4...v2.0.0
 [1.1.4]: https://github.com/iuliandita/mods/compare/v1.1.3...v1.1.4
