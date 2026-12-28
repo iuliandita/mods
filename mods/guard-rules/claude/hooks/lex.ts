@@ -53,9 +53,10 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
   let process = false
   let words: string[] = []
   let wdyn: boolean[] = []
-  // `dyn`: the word so far has an expansion; `plain`: its unquoted characters.
+  // `dyn`: the word so far has an expansion; `plain`: its unquoted characters; `quoted`: it has a quote or escape.
   let dyn = false
   let plain = ''
+  let quoted = false
   let nested: Simple[] = []
   let ok = true
   let cur = ''
@@ -73,9 +74,10 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
     }
     dyn = false
     plain = ''
+    quoted = false
   }
   // A quoted number before a redirect (`'0'<<<`) is an argument.
-  const isDescriptor = (): boolean => inWord && /^\d+$/.test(cur) && plain === cur
+  const isDescriptor = (): boolean => inWord && /^\d+$/.test(cur) && !quoted
   // Ends the word before a redirect and tells whether the redirect is for stdin; `3<` and `{name}<` are not.
   const redirectsStdin = (): boolean => {
     if (isDescriptor()) {
@@ -86,7 +88,7 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
       plain = ''
       return Number(fd) === 0
     }
-    const named = inWord && /^\{[A-Za-z_].*\}$/s.test(cur)
+    const named = inWord && !quoted && /^\{[A-Za-z_].*\}$/s.test(cur)
     endWord()
     return !named
   }
@@ -163,11 +165,13 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
       } else if (i + 1 < src.length) {
         cur += src[i + 1]
         inWord = true
+        quoted = true
         i += 2
       } else {
         i++
       }
     } else if (c === "'") {
+      quoted = true
       const close = src.indexOf("'", i + 1)
       inWord = true
       if (close === -1) {
@@ -179,6 +183,7 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
         i = close + 1
       }
     } else if (c === '$' && src[i + 1] === "'") {
+      quoted = true
       const r = readAnsiC(src, i)
       inWord = true
       cur += r.text
@@ -189,6 +194,7 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
         i = r.next
       }
     } else if (c === '"') {
+      quoted = true
       const end = skipDouble(src, i)
       inWord = true
       if (end === -1) {
@@ -254,7 +260,7 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
   // Reads a redirection target or here-string; returns its text.
   const discardWord = (): string => {
     while (isSpace(src[i] ?? '')) i++
-    const keep = { cur, inWord, dyn, plain }
+    const keep = { cur, inWord, dyn, plain, quoted }
     cur = ''
     inWord = false
     const from = i
@@ -262,7 +268,7 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
       if (!part()) i++
     }
     const text = cur || src.slice(from, i)
-    ;({ cur, inWord, dyn, plain } = keep)
+    ;({ cur, inWord, dyn, plain, quoted } = keep)
     return text
   }
 

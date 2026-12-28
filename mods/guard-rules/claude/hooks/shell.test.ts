@@ -102,7 +102,7 @@ test('an unterminated quote is reported as not ok but still yields the call', ()
 test('only an unquoted number before a redirect is a descriptor', () => {
   const argv = (src: string) => tokenize(src).cmds[0]!.argv
   for (const op of ['<<<x', '<<E\nx\nE', '<f', '>f']) {
-    for (const zero of [`'0'`, '"0"', '\\0']) expect(argv(`printf %s ${zero}${op}`)).toEqual(['printf', '%s', '0'])
+    for (const zero of [`'0'`, '"0"', '\\0', `0''`, `''0`, '0""', `$'0'`]) expect(argv(`printf %s ${zero}${op}`)).toEqual(['printf', '%s', '0'])
     expect(argv(`printf %s 0${op}`)).toEqual(['printf', '%s'])
   }
 })

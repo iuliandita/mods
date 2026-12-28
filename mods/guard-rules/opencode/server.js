@@ -916,6 +916,7 @@ function tokenize(src, depth = 0) {
   let wdyn = [];
   let dyn = false;
   let plain = "";
+  let quoted = false;
   let nested = [];
   let ok = true;
   let cur = "";
@@ -932,8 +933,9 @@ function tokenize(src, depth = 0) {
     }
     dyn = false;
     plain = "";
+    quoted = false;
   };
-  const isDescriptor = () => inWord && /^\d+$/.test(cur) && plain === cur;
+  const isDescriptor = () => inWord && /^\d+$/.test(cur) && !quoted;
   const redirectsStdin = () => {
     if (isDescriptor()) {
       const fd = cur;
@@ -943,7 +945,7 @@ function tokenize(src, depth = 0) {
       plain = "";
       return Number(fd) === 0;
     }
-    const named = inWord && /^\{[A-Za-z_].*\}$/s.test(cur);
+    const named = inWord && !quoted && /^\{[A-Za-z_].*\}$/s.test(cur);
     endWord();
     return !named;
   };
@@ -1020,11 +1022,13 @@ function tokenize(src, depth = 0) {
       } else if (i + 1 < src.length) {
         cur += src[i + 1];
         inWord = true;
+        quoted = true;
         i += 2;
       } else {
         i++;
       }
     } else if (c === "'") {
+      quoted = true;
       const close = src.indexOf("'", i + 1);
       inWord = true;
       if (close === -1) {
@@ -1036,6 +1040,7 @@ function tokenize(src, depth = 0) {
         i = close + 1;
       }
     } else if (c === "$" && src[i + 1] === "'") {
+      quoted = true;
       const r = readAnsiC(src, i);
       inWord = true;
       cur += r.text;
@@ -1046,6 +1051,7 @@ function tokenize(src, depth = 0) {
         i = r.next;
       }
     } else if (c === '"') {
+      quoted = true;
       const end = skipDouble(src, i);
       inWord = true;
       if (end === -1) {
@@ -1111,7 +1117,7 @@ function tokenize(src, depth = 0) {
   const discardWord = () => {
     while (isSpace(src[i] ?? ""))
       i++;
-    const keep = { cur, inWord, dyn, plain };
+    const keep = { cur, inWord, dyn, plain, quoted };
     cur = "";
     inWord = false;
     const from = i;
@@ -1120,7 +1126,7 @@ function tokenize(src, depth = 0) {
         i++;
     }
     const text = cur || src.slice(from, i);
-    ({ cur, inWord, dyn, plain } = keep);
+    ({ cur, inWord, dyn, plain, quoted } = keep);
     return text;
   };
   while (i < src.length) {
@@ -2175,9 +2181,29 @@ function pipedWords(w, s) {
     if (cmd.argv[0] === "}" || cmd.argv[0] === "fi" || cmd.argv[0] === "done" || w.queue[idx + 1].op.includes(")") || cmd.op.endsWith(")") && cmd.argv.every(isDescriptorWord)) {
       return w.queue.flatMap((c) => [...c.argv, ...Object.values(c.assigns), ...c.input ?? []]);
     }
-    words.push(...outputWords(cmd));
+    const inner = scriptEntries(w, idx, s.cmd);
+    if (inner.length) {
+      if (inner.some((c) => CLOSERS.has(c.argv[0] ?? "") || c.op.includes(")")))
+        return w.queue.flatMap((c) => [...c.argv, ...Object.values(c.assigns), ...c.input ?? []]);
+      words.push(...inner.flatMap(outputWords));
+      idx -= inner.length;
+      cmd = w.queue[idx];
+    } else
+      words.push(...outputWords(cmd));
   }
   return words;
+}
+function scriptEntries(w, idx, reader) {
+  const outer = reader.script ?? "";
+  const wrapper = (cmd) => /^[es]\d+\//.exec((cmd.script ?? "").slice(outer.length))?.[0];
+  const last = w.queue[idx];
+  const first = (last.script ?? "").startsWith(outer) ? wrapper(last) : undefined;
+  if (!first)
+    return [];
+  let from = idx;
+  while (from > 0 && (w.queue[from - 1].script ?? "").startsWith(outer + first))
+    from--;
+  return w.queue.slice(from, idx + 1);
 }
 function groupWords(cmd) {
   const end = cmd.argv.findIndex((a) => !GROUP_WORDS.has(a));
@@ -2205,11 +2231,12 @@ function isBareExec(cmd) {
   const [name, ...rest] = cmd.argv.slice(groupWords(cmd).length);
   return name === "exec" && rest.every(isDescriptorWord);
 }
-function certainExec(w, idx) {
+function certainExec(w, idx, opener = false) {
   const own = w.queue[idx];
-  if (own.stdin || own.joined || groupWords(own).length)
+  const first = groupWords(own)[0];
+  if (own.joined || first !== undefined && !(opener && OPENERS.has(first)))
     return -1;
-  let op = own.op;
+  let op = opener ? own.op.replace(/\(+$/, "") : own.op;
   let onlyAnd = true;
   for (let j = idx - 1;j >= 0; j--) {
     const cmd = w.queue[j];
@@ -2225,8 +2252,8 @@ function certainExec(w, idx) {
     if (isBareExec(cmd) && replacesStdin(cmd)) {
       if (!onlyAnd && cmd.stdin !== "text")
         return -1;
-      const starts = group.length ? group.every((a) => STRAIGHT_WORDS.has(a)) : /^(?:;?\n*|.*\()$/s.test(cmd.op) || onlyAnd && /^&&\n*$/.test(cmd.op);
-      return starts && !cmd.joined ? j : -1;
+      const starts = cmd.joined || group.length ? group.every((a) => STRAIGHT_WORDS.has(a)) : /^(?:;?\n*|.*\()$/s.test(cmd.op) || onlyAnd && /^&&\n*$/.test(cmd.op);
+      return starts ? j : -1;
     }
     if (group.length || cmd.joined || !cmd.argv.length || cmd.dyn?.[0] || cmd.argv.some((a) => /^(?:exec|eval|source|\.)$/.test(a)))
       return -1;
@@ -2240,12 +2267,20 @@ function previousStage(w, idx) {
     p--;
   if (p < 0)
     return [];
-  const cmd = w.queue[p];
-  const grouped = CLOSERS.has(cmd.argv[0] ?? "") || nextOp(w, p).includes(")");
-  const { argv } = unwrap(cmd);
-  const name = basename(argv[0] ?? "");
-  const ignoresStdin = NO_STDIN.has(name) || INFRA_TOOLS.has(name) || name === "cat" && namesOnlyFiles(argv.slice(1));
-  return !grouped && ignoresStdin ? [] : inheritedWords(w, p);
+  let from = p - Math.max(scriptEntries(w, p, w.queue[idx]).length - 1, 0);
+  while (from > 0 && w.queue[from - 1].op === "$(")
+    from--;
+  const words = [];
+  for (let k = p;k >= from; k--) {
+    const cmd = w.queue[k];
+    const grouped = CLOSERS.has(cmd.argv[0] ?? "") || nextOp(w, k).includes(")");
+    const { argv } = unwrap(cmd);
+    const name = basename(argv[0] ?? "");
+    const ignoresStdin = NO_STDIN.has(name) || INFRA_TOOLS.has(name) || name === "cat" && namesOnlyFiles(argv.slice(1));
+    if (grouped || !ignoresStdin)
+      words.push(...inheritedWords(w, k));
+  }
+  return words;
 }
 function inheritedWords(w, idx) {
   const own = w.queue[idx];
@@ -2262,7 +2297,7 @@ function inheritedWords(w, idx) {
   let anySource = own.stdin === "copy";
   if (piped(own) && !opensGroup(own) && !anySource)
     return previousStage(w, idx);
-  const exec = certainExec(w, idx);
+  const exec = own.stdin ? -1 : certainExec(w, idx);
   if (exec !== -1)
     return redirectWords(w, exec);
   const script = own.script ?? "";
@@ -2297,7 +2332,7 @@ function inheritedWords(w, idx) {
       }
       return false;
     };
-    for (const [k, word] of groupWords(cmd).toReversed().entries()) {
+    for (const [k, word] of [...groupWords(cmd)].reverse().entries()) {
       if (CLOSERS.has(word))
         closed.push({ forked: forked(j) || k === 0 && !!cmd.stdin, words: [] });
       else if (OPENERS.has(word) && opens(piped(cmd) && !groupWords(cmd).slice(0, -k - 1).some((a) => OPENERS.has(a))) && j !== idx)
@@ -2327,7 +2362,7 @@ function inheritedWords(w, idx) {
         opened--;
         return;
       }
-      redirects.push({ words: last ? redirectWords(w, j) : [], replaces: last && replacesStdin(cmd), copies: last && cmd.stdin === "copy" });
+      redirects.push({ words: last ? redirectWords(w, j) : [], replaces: last && replacesStdin(cmd), copies: last && cmd.stdin === "copy", other: last && cmd.stdin === "other" });
     };
     if (!cmd.joined)
       for (let k = 0;k < cmd.op.length; k++) {
@@ -2345,6 +2380,7 @@ function inheritedWords(w, idx) {
     });
   }
   const words = [];
+  let named = own.stdin === "other";
   for (const [k, opener] of openers.entries()) {
     words.push(...execs[k]);
     const redirect = redirects[k];
@@ -2353,10 +2389,17 @@ function inheritedWords(w, idx) {
       return words;
     if (redirect?.copies)
       anySource = true;
+    if (redirect?.other)
+      named = true;
     if (opener.piped) {
       words.push(...opener.j === idx ? [] : pipedWords(w, { cmd: w.queue[opener.j], idx: opener.j }), ...previousStage(w, opener.j));
       if (!anySource)
         return words;
+    }
+    if (!anySource && !named && openers[k + 1]?.j !== opener.j) {
+      const before = certainExec(w, opener.j, true);
+      if (before !== -1)
+        return [...words, ...redirectWords(w, before)];
     }
   }
   return [...words, ...execs.at(-1), ...own.fed ?? []];
