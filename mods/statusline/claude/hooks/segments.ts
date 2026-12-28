@@ -127,12 +127,22 @@ const WIDE: readonly (readonly [number, number])[] = [
 // default folder icon U+1F5BF has no emoji property at all) is one cell.
 const EMOJI = /\p{Emoji_Presentation}/u
 
+// Loops, not callbacks, here and in textWidth: they run for every character of every form on every draw, and newer
+// Claude Code versions make calls in a mod much slower.
+function isWide(cp: number): boolean {
+  for (const [lo, hi] of WIDE) if (cp <= hi) return cp >= lo
+  return false
+}
 function cellWidth(cp: number): number {
   if ((cp >= 0x300 && cp <= 0x36f) || (cp >= 0xfe00 && cp <= 0xfe0f)) return 0
   if (cp < 0x1100) return 1
-  return WIDE.some(([lo, hi]) => cp >= lo && cp <= hi) || EMOJI.test(String.fromCodePoint(cp)) ? 2 : 1
+  return isWide(cp) || EMOJI.test(String.fromCodePoint(cp)) ? 2 : 1
 }
-export const textWidth = (s: string): number => [...s].reduce((w, ch) => w + cellWidth(ch.codePointAt(0) ?? 0), 0)
+export function textWidth(s: string): number {
+  let w = 0
+  for (const ch of s) w += ch < '\u0300' ? 1 : cellWidth(ch.codePointAt(0) ?? 0)
+  return w
+}
 
 // Cut to n cells, the last one an ellipsis.
 export function clip(s: string, n: number): string {
