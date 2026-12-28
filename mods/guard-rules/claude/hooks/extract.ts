@@ -307,7 +307,7 @@ function inlineScript(w: Walk, s: Step): void {
   const path = `${s.cmd.script ?? ''}${name === 'eval' ? 'e' : 's'}${s.idx}/`
   // The connectors of the script hide that it stands in a substitution, so the entries carry that along.
   const subs = isSub(s.cmd, s.cmd.script) ? path : s.cmd.subs
-  w.queue.splice(s.idx + 1, 0, ...inner.cmds.map((c) => ({ ...c, op: c.op === '' ? s.cmd.op : c.op, ...(c.op === '' ? { joined: true } : {}), ...(fed.length ? { fed } : {}), script: path, ...(subs ? { subs } : {}), ...(c.argv.length ? { assigns: { ...outer, ...c.assigns }, ...drop } : {}) })))
+  w.queue.splice(s.idx + 1, 0, ...inner.cmds.map((c) => ({ ...c, op: c.op === '' ? s.cmd.op : c.op, ...(c.op === '' ? { joined: true } : {}), ...(fed.length ? { fed } : {}), script: path, ...(s.cmd.again ? { again: true } : {}), ...(subs ? { subs } : {}), ...(c.argv.length ? { assigns: { ...outer, ...c.assigns }, ...drop } : {}) })))
 }
 
 // A command the guard does not model that names a tool among its arguments runs it out of sight.
@@ -411,24 +411,59 @@ function pipedWords(w: Walk, s: Pick<Step, 'cmd' | 'idx'>): string[] {
     words.push(...(cmd.input ?? []))
   }
   const reader = cmd
-  while (SINGLE_PIPE.test(cmd.op)) {
-    do { idx-- } while (idx >= 0 && isSub(w.queue[idx]!, reader.script))
+  let { op } = cmd
+  while (SINGLE_PIPE.test(op)) {
+    do { idx-- } while (idx >= 0 && (isSub(w.queue[idx]!, reader.script) || (w.queue[idx]!.again && !reader.again)))
     if (idx < 0) break
-    cmd = w.queue[idx]!
-    // Group output is not evaluated: conservatively check the enclosing command's literal words.
-    if (cmd.argv[0] === '}' || cmd.argv[0] === 'fi' || cmd.argv[0] === 'done' || w.queue[idx + 1]!.op.includes(')') || (cmd.op.endsWith(')') && cmd.argv.every(isDescriptorWord))) {
-      return w.queue.flatMap((c) => [...c.argv, ...Object.values(c.assigns), ...(c.input ?? [])])
-    }
     // Every command of a wrapper script (`bash -c 'a; b' | ...`) prints into the pipe.
-    const inner = scriptEntries(w, idx, reader)
+    const inner = op.includes(')') ? [] : scriptEntries(w, idx, reader)
     if (inner.length) {
       const grouped = inner.some((c) => CLOSERS.has(c.argv[0] ?? '') || c.op.includes(')'))
-      words.push(...inner.flatMap((c) => grouped ? [...c.argv, ...Object.values(c.assigns), ...(c.input ?? [])] : outputWords(c)))
+      words.push(...inner.flatMap((c) => grouped ? literalWords(c) : outputWords(c)))
       idx -= inner.length
-      cmd = w.queue[idx]!
-    } else words.push(...outputWords(cmd))
+      op = w.queue[idx]!.op
+      continue
+    }
+    const stage = pipeStage(w, idx, op, reader)
+    if (!stage) return w.queue.flatMap(literalWords)
+    if (stage.grouped) {
+      // Group output is not evaluated: conservatively check all literal words of the group.
+      let from = stage.start
+      while (from > 0 && isSub(w.queue[from - 1]!, reader.script)) from--
+      words.push(...w.queue.slice(from, idx + 1).flatMap(literalWords))
+    } else words.push(...outputWords(w.queue[idx]!))
+    idx = stage.start
+    op = stage.op
   }
   return words
+}
+
+const literalWords = (cmd: Simple): string[] => [...cmd.argv, ...Object.values(cmd.assigns), ...(cmd.input ?? [])]
+
+// The pipeline stage that ends at `idx`: a single command, or a group up to its opening word or parenthesis. `op` is the
+// connector after it, and the returned `op` the one before it. Undefined when the group words do not match up.
+function pipeStage(w: Walk, idx: number, op: string, reader: Simple): { start: number; op: string; grouped: boolean } | undefined {
+  const script = reader.script ?? ''
+  let depth = [...op.split('|')[0]!].filter((c) => c === ')').length
+  for (let j = idx; j >= 0; j--) {
+    const cmd = w.queue[j]!
+    if (isSub(cmd, script) || (cmd.again && !reader.again) || (cmd.script ?? '').length > script.length) continue
+    if ((cmd.script ?? '') !== script) return undefined
+    const group = groupWords(cmd)
+    for (let k = group.length - 1; k >= 0; k--) {
+      if (CLOSERS.has(group[k]!)) depth++
+      else if (OPENERS.has(group[k]!) && depth && !--depth) {
+        return { start: j, op: group.slice(0, k).some((a) => OPENERS.has(a)) ? '' : cmd.op, grouped: true }
+      }
+    }
+    if (!depth && !(cmd.op.endsWith(')') && cmd.argv.every(isDescriptorWord))) return { start: j, op: cmd.op, grouped: false }
+    if (cmd.joined) return undefined
+    for (let k = cmd.op.length - 1; k >= 0; k--) {
+      if (cmd.op[k] === ')') depth++
+      else if (cmd.op[k] === '(' && depth && !--depth) return { start: j, op: cmd.op.slice(0, k).includes('(') ? '' : cmd.op.slice(0, k), grouped: true }
+    }
+  }
+  return undefined
 }
 
 // The queue entries up to `idx` that come from a wrapper script which `reader` is not in. The wrapper stands before them.
@@ -456,19 +491,36 @@ function nextOp(w: Walk, idx: number): string {
   return w.queue[k]?.op ?? ''
 }
 
-// The literal words of the input redirects of the command at `idx`, on any descriptor.
-function redirectWords(w: Walk, idx: number): string[] {
+// The literal words of the input redirects of the command at `idx`, on any descriptor. `pipe` adds what a process
+// substitution reads from the pipe before the command; callers that read that pipe themselves leave it out.
+function redirectWords(w: Walk, idx: number, pipe = true): string[] {
   const cmd = w.queue[idx]!
-  // A last `< file` drops the text before it, unless a leftover word shows that the text is on another descriptor.
-  if ((cmd.stdin === 'null' || cmd.stdin === 'file') && !cmd.argv.some(isDescriptorWord)) return []
   const words = [...(cmd.input ?? [])]
-  if (cmd.process) for (let k = idx - 1; k >= 0 && isSub(w.queue[k]!, cmd.script); k--) {
+  if (!cmd.process) return words
+  let passes = false
+  for (let k = idx - 1; k >= 0 && isSub(w.queue[k]!, cmd.script); k--) {
     // The commands of a followed script stand after it and are read on their own.
     const next = w.queue[k + 1]!
-    const followed = next.joined && (next.script ?? '').length > (w.queue[k]!.script ?? '').length
-    if (!followed) words.push(...outputWords(w.queue[k]!))
+    if (next.joined && (next.script ?? '').length > (w.queue[k]!.script ?? '').length) continue
+    words.push(...outputWords(w.queue[k]!))
+    passes ||= passesStdin(w, k)
+  }
+  // The substitution itself reads what the command would read without its redirects.
+  if (passes) {
+    const stage = pipe ? pipeStage(w, idx, '', cmd) : undefined
+    words.push(...inheritedWords(w, idx, true))
+    if (stage) words.push(...pipedWords(w, { cmd: { ...w.queue[stage.start]!, op: stage.op }, idx: stage.start }))
   }
   return words
+}
+
+// Whether the command at `idx` may print what it reads from stdin.
+function passesStdin(w: Walk, idx: number): boolean {
+  const cmd = w.queue[idx]!
+  if (CLOSERS.has(cmd.argv[0] ?? '') || nextOp(w, idx).includes(')')) return true
+  const { argv } = unwrap(cmd)
+  const name = basename(argv[0] ?? '')
+  return !(NO_STDIN.has(name) || INFRA_TOOLS.has(name) || (name === 'cat' && namesOnlyFiles(argv.slice(1))))
 }
 
 // A redirect that certainly replaces the stdin of the groups around the command.
@@ -517,53 +569,50 @@ function certainExec(w: Walk, idx: number, opener = false): number {
 // What a pipeline stage may pass on from the stdin of the stages before it.
 function previousStage(w: Walk, idx: number): string[] {
   let p = idx - 1
-  while (p >= 0 && isSub(w.queue[p]!, w.queue[idx]!.script)) p--
+  while (p >= 0 && (isSub(w.queue[p]!, w.queue[idx]!.script) || (w.queue[p]!.again && !w.queue[idx]!.again))) p--
   if (p < 0) return []
   // A wrapper script passes on what any of its commands print, and so does a substitution in the stage's words.
   let from = p - Math.max(scriptEntries(w, p, w.queue[idx]!).length - 1, 0)
   while (from > 0 && isSub(w.queue[from - 1]!, w.queue[idx]!.script)) from--
   const words: string[] = []
-  for (let k = p; k >= from; k--) {
-    const cmd = w.queue[k]!
-    const grouped = CLOSERS.has(cmd.argv[0] ?? '') || nextOp(w, k).includes(')')
-    const { argv } = unwrap(cmd)
-    const name = basename(argv[0] ?? '')
-    const ignoresStdin = NO_STDIN.has(name) || INFRA_TOOLS.has(name) || (name === 'cat' && namesOnlyFiles(argv.slice(1)))
-    if (grouped || !ignoresStdin) words.push(...inheritedWords(w, k))
-  }
+  for (let k = p; k >= from; k--) if (passesStdin(w, k)) words.push(...inheritedWords(w, k))
   return words
 }
 
 // Literal words that the command at `idx` may read from the stdin of the groups, loops and wrapper scripts around it:
 // `{ ssh host; } <<< text`, `echo text | while read x; do ssh host; done`. The search goes outward and stops at the
 // first redirect or pipe, which replaces what lies further out.
-function inheritedWords(w: Walk, idx: number): string[] {
+// With `before`, it is what the command would read without redirects of its own, as its substitutions do.
+function inheritedWords(w: Walk, idx: number, before = false): string[] {
   if (w.inherited.size !== w.queue.length) w.inherited = { size: w.queue.length, words: new Map() }
-  const known = w.inherited.words.get(idx)
+  const key = before ? -1 - idx : idx
+  const known = w.inherited.words.get(key)
   if (known) return known
+  w.inherited.words.set(key, [])
   // The words are only searched for names, so one copy of each is enough and keeps long pipelines cheap.
-  const words = [...new Set(findInherited(w, idx))]
-  w.inherited.words.set(idx, words)
+  const words = [...new Set(findInherited(w, idx, before))]
+  w.inherited.words.set(key, words)
   return words
 }
 
-function findInherited(w: Walk, idx: number): string[] {
+function findInherited(w: Walk, idx: number, before: boolean): string[] {
   const own = w.queue[idx]!
-  if (replacesStdin(own)) return []
+  const ownStdin = before ? undefined : own.stdin
+  if (!before && replacesStdin(own)) return own.process ? redirectWords(w, idx, false) : []
   if (isSub(own, own.script)) {
     // A substitution shares the stdin of the command that holds it, which follows it in the queue.
     let owner = idx
     while (owner < w.queue.length - 1 && isSub(w.queue[owner]!, own.script)) owner++
-    return isSub(w.queue[owner]!, own.script) ? [] : [...(w.queue[owner]!.input ?? []), ...inheritedWords(w, owner)]
+    return isSub(w.queue[owner]!, own.script) ? [] : [...(w.queue[owner]!.input ?? []), ...inheritedWords(w, owner, true)]
   }
   // A pipe before `| ( {` feeds the outermost of the groups that open there, or the command when none does.
   const piped = (cmd: Simple, op = cmd.op) => !cmd.joined && SINGLE_PIPE.test(op) && !/\([^|]*$/.test(op)
   const opensGroup = (cmd: Simple) => groupWords(cmd).some((a) => OPENERS.has(a))
   // `<&3` may read what any group around it opened, not only the closest source of stdin.
-  let anySource = own.stdin === 'copy'
+  let anySource = ownStdin === 'copy'
   if (piped(own) && !opensGroup(own) && !anySource) return previousStage(w, idx)
 
-  const exec = own.stdin ? -1 : certainExec(w, idx)
+  const exec = ownStdin ? -1 : certainExec(w, idx)
   if (exec !== -1) return redirectWords(w, exec)
 
   const script = own.script ?? ''
@@ -604,7 +653,7 @@ function findInherited(w: Walk, idx: number): string[] {
     for (const [k, word] of [...groupWords(cmd)].reverse().entries()) {
       // The shell restores its stdin after a group with a redirect of its own.
       if (CLOSERS.has(word)) closed.push({ forked: forked(j) || (k === 0 && !!cmd.stdin), words: [] })
-      else if (OPENERS.has(word) && opens(piped(cmd) && !groupWords(cmd).slice(0, -k - 1).some((a) => OPENERS.has(a))) && j !== idx) return []
+      else if (OPENERS.has(word) && opens(piped(cmd) && !groupWords(cmd).slice(0, -k - 1).some((a) => OPENERS.has(a))) && j !== idx) return previousStage(w, j)
     }
     if (cmd.joined) continue
     for (let k = cmd.op.length - 1; k >= 0; k--) {
@@ -643,7 +692,7 @@ function findInherited(w: Walk, idx: number): string[] {
 
   const words: string[] = []
   // `< "$f"` may name a saved descriptor, which an `exec` does not replace.
-  let named = own.stdin === 'other'
+  let named = ownStdin === 'other'
   for (const [k, opener] of openers.entries()) {
     words.push(...execs[k]!)
     const redirect = redirects[k]
@@ -666,7 +715,7 @@ function findInherited(w: Walk, idx: number): string[] {
 
 // Everything literal that may reach a command's stdin: its own input, its pipe and what surrounds it.
 function stdinWords(w: Walk, s: Step): string[] {
-  return [...new Set([...redirectWords(w, s.idx), ...pipedWords(w, s), ...inheritedWords(w, s.idx)])]
+  return [...new Set([...redirectWords(w, s.idx), ...(replacesStdin(s.cmd) ? [] : pipedWords(w, s)), ...inheritedWords(w, s.idx)])]
 }
 
 // `ssh [options] host command...` runs the command on the host. A literal command is followed like `bash -c`, but its

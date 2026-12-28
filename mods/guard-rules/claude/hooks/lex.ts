@@ -53,6 +53,10 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
   let outputs: string[] = []
   let stdin: Simple['stdin']
   let process = false
+  // Forgets the text that a later redirect of descriptor 0 replaces; undefined when there is none to forget.
+  let superseded: (() => void) | undefined
+  // A copy of a descriptor (`3<&0`) may keep the text reachable.
+  let copied = false
   let words: string[] = []
   let wdyn: boolean[] = []
   // `dyn`: the word so far has an expansion; `plain`: its unquoted characters; `quoted`: it has a quote or escape.
@@ -119,6 +123,8 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
     outputs = []
     stdin = undefined
     process = false
+    superseded = undefined
+    copied = false
   }
   const sub = (inner: string) => {
     if (depth >= MAX_DEPTH) {
@@ -303,17 +309,36 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
       const nl = src.indexOf('\n', i)
       i = nl === -1 ? src.length : nl
     } else if (c === '<' && src.startsWith('<<<', i)) {
-      if (!otherDescriptor() && redirectsStdin()) stdin = 'text'
+      const forStdin = !otherDescriptor() && redirectsStdin()
       i += 3
-      input.push(discardWord())
+      const from = i
+      const text = discardWord()
+      if (forStdin) {
+        stdin = 'text'
+        // A substitution in the new text still reads the old one.
+        if (!copied && !/[$`<>]/.test(src.slice(from, i))) superseded?.()
+        const owner = input
+        const at = input.length
+        superseded = () => { owner[at] = '' }
+      }
+      input.push(text)
     } else if (c === '<' && src.startsWith('<<', i)) {
-      if (!otherDescriptor() && redirectsStdin()) stdin = 'text'
+      const forStdin = !otherDescriptor() && redirectsStdin()
       i += 2
       const strip = src[i] === '-'
       if (strip) i++
       while (isSpace(src[i] ?? '')) i++
       const word = readWord(src, i)
-      pending.push({ delim: word.text, strip, quoted: /["'\\]/.test(src.slice(i, word.next)), owner: input })
+      const doc: Heredoc = { delim: word.text, strip, quoted: /["'\\]/.test(src.slice(i, word.next)), owner: input }
+      pending.push(doc)
+      if (forStdin) {
+        stdin = 'text'
+        const before = superseded
+        superseded = () => {
+          before?.()
+          doc.owner = []
+        }
+      }
       i = word.next
     } else if ((c === '<' || c === '>') && src[i + 1] === '(') {
       // Process substitution: the inner command runs, and the word is a path the shell makes up.
@@ -359,8 +384,12 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
         if (src.startsWith('<(', start)) stdin = 'process'
         else if (op.endsWith('&')) stdin = 'copy'
         else if (/[$`*?[{]/.test(raw) || (/^\/+(?:dev|proc)\/|(?:^|\/)(?:stdin|fd\/\d+)$/.test(name) && name !== '/dev/null')) stdin = 'other'
-        else stdin = name === '/dev/null' ? 'null' : 'file'
+        else {
+          stdin = name === '/dev/null' ? 'null' : 'file'
+          if (!copied) superseded?.()
+        }
       }
+      if (op.endsWith('&') && !(op.includes('>') && /^[12-]$/.test(target))) copied = true
       // `>&2` and `2>&1` duplicate a descriptor rather than open a file.
       if (op.includes('>') && !(op.endsWith('&') && /^(?:\d+|-)$/.test(target))) outputs.push(target)
     } else if (SEPARATORS.has(c)) {

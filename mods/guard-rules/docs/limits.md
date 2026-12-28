@@ -117,8 +117,8 @@ These are unparsed on their own, without another tool word:
   as output. Thus `kubectl get pods | awk '{print $1}'` and `git ls-files | xargs wc -l` pass.
   `sed` with known options and scripts containing no `e` keeps piped text as data. The guard does not inspect
   interpreter code to prove that it only prints input, so `echo git | awk '{print $0}'` is conservative too.
-  For braces, `if`/`fi`, loop/`done` and subshell producers, the check conservatively includes the whole enclosing command's
-  literal words rather than resolving group output. Process-substitution executors also check their enclosing
+  For braces, `if`/`fi`, loop/`done` and subshell producers, the check includes every literal word in the
+  group rather than resolving its output, and the whole command's words when the start of the group is not clear. Process-substitution executors also check their enclosing
   command's inline input and pipeline producers; executor arguments retain substitution text. Substitutions
   remain bounded to four levels. These checks do not establish which descriptor reaches which process.
   A tool path in command position (`/usr/bin/git push`, `./terraform apply`) is checked by its normal rule;
@@ -158,7 +158,7 @@ arithmetic that only reads PATH (`echo $((PATH)) git`),
 and clearing the environment before a data command (`env -i ls terraform`) are conservative too.
 Text-only commands without a tool word still pass: `echo PATH=$PATH`, `grep -rn PATH= .` and
 `printf 'PATH is %s\n' "$PATH"`.
-Grouped producer checks can include unrelated tool names elsewhere in the enclosing command. Run setup
+Grouped producer checks can include tool names in the group that never reach the output. Run setup
 separately, use a file-reading tool, or run the command yourself.
 
 ### Other limits
