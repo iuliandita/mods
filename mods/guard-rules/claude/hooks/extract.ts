@@ -581,7 +581,7 @@ function previousStage(w: Walk, idx: number): string[] {
 
 // Literal words that the command at `idx` may read from the stdin of the groups, loops and wrapper scripts around it:
 // `{ ssh host; } <<< text`, `echo text | while read x; do ssh host; done`. The search goes outward and stops at the
-// first redirect or pipe, which replaces what lies further out.
+// first level with a redirect or pipe, which replaces what lies further out.
 // With `before`, it is what the command would read without redirects of its own, as its substitutions do.
 function inheritedWords(w: Walk, idx: number, before = false): string[] {
   if (w.inherited.size !== w.queue.length) w.inherited = { size: w.queue.length, words: new Map() }
@@ -598,9 +598,9 @@ function inheritedWords(w: Walk, idx: number, before = false): string[] {
 function findInherited(w: Walk, idx: number, before: boolean): string[] {
   const own = w.queue[idx]!
   const ownStdin = before ? undefined : own.stdin
-  if (!before && replacesStdin(own)) return own.process ? redirectWords(w, idx, false) : []
   if (isSub(own, own.script)) {
     // A substitution shares the stdin of the command that holds it, which follows it in the queue.
+    // Its pipes are not kept, so a redirect inside it does not rule that stdin out.
     let owner = idx
     while (owner < w.queue.length - 1 && isSub(w.queue[owner]!, own.script)) owner++
     return isSub(w.queue[owner]!, own.script) ? [] : [...(w.queue[owner]!.input ?? []), ...inheritedWords(w, owner, true)]
@@ -610,7 +610,10 @@ function findInherited(w: Walk, idx: number, before: boolean): string[] {
   const opensGroup = (cmd: Simple) => groupWords(cmd).some((a) => OPENERS.has(a))
   // `<&3` may read what any group around it opened, not only the closest source of stdin.
   let anySource = ownStdin === 'copy'
-  if (piped(own) && !opensGroup(own) && !anySource) return previousStage(w, idx)
+  const ownPipe = piped(own) && !opensGroup(own)
+  // zsh joins a command's pipe with its redirects, so the redirect replaces only what lies further out.
+  if (!before && replacesStdin(own)) return [...(own.process ? redirectWords(w, idx, false) : []), ...(ownPipe ? previousStage(w, idx) : [])]
+  if (ownPipe && !anySource) return previousStage(w, idx)
 
   const exec = ownStdin ? -1 : certainExec(w, idx)
   if (exec !== -1) return redirectWords(w, exec)
@@ -634,7 +637,8 @@ function findInherited(w: Walk, idx: number, before: boolean): string[] {
     const cmd = w.queue[j]!
     if ((j !== idx || own.again) && skip(cmd)) continue
     if (!inside(cmd)) break
-    if (j !== idx && isBareExec(cmd) && (!piped(cmd) || opensGroup(cmd)) && !forked(j) && !(cmd.script ?? '').slice(script.length).includes('s')) {
+    // zsh runs the last stage of a pipeline in the shell itself, so `true | exec <<< text` counts.
+    if (j !== idx && isBareExec(cmd) && !forked(j) && !(cmd.script ?? '').slice(script.length).includes('s')) {
       (closed.at(-1)?.words ?? execs.at(-1)!).push(...redirectWords(w, j))
     }
     const opens = (fromPipe: boolean): boolean => {
@@ -697,7 +701,6 @@ function findInherited(w: Walk, idx: number, before: boolean): string[] {
     words.push(...execs[k]!)
     const redirect = redirects[k]
     words.push(...(redirect?.words ?? []))
-    if (redirect?.replaces && !anySource) return words
     if (redirect?.copies) anySource = true
     if (redirect?.other) named = true
     // A pipe into a group is also the first command's own pipe, which its caller reads.
@@ -705,6 +708,7 @@ function findInherited(w: Walk, idx: number, before: boolean): string[] {
       words.push(...(opener.j === idx ? [] : pipedWords(w, { cmd: w.queue[opener.j]!, idx: opener.j })), ...previousStage(w, opener.j))
       if (!anySource) return words
     }
+    if (redirect?.replaces && !anySource) return words
     if (!anySource && !named && openers[k + 1]?.j !== opener.j) {
       const before = certainExec(w, opener.j, true)
       if (before !== -1) return [...words, ...redirectWords(w, before)]
@@ -715,7 +719,7 @@ function findInherited(w: Walk, idx: number, before: boolean): string[] {
 
 // Everything literal that may reach a command's stdin: its own input, its pipe and what surrounds it.
 function stdinWords(w: Walk, s: Step): string[] {
-  return [...new Set([...redirectWords(w, s.idx), ...(replacesStdin(s.cmd) ? [] : pipedWords(w, s)), ...inheritedWords(w, s.idx)])]
+  return [...new Set([...redirectWords(w, s.idx), ...pipedWords(w, s), ...inheritedWords(w, s.idx)])]
 }
 
 // `ssh [options] host command...` runs the command on the host. A literal command is followed like `bash -c`, but its

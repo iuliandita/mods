@@ -64,6 +64,10 @@ An interpreter with a script or an inline program counts too (`node x.js`), beca
 exceptions are `ssh -n`, `ssh -f`, `ssh -o StdinNull=yes` and a plain `awk 'program' file`.
 An earlier `exec` counts as replacing the input only in straight-line code (`exec </dev/null; ssh host`, `exec <file && ssh host`);
 where it may be skipped or fail, both inputs count.
+A redirect replaces the input of the groups around it, but not other input of the same command: bash keeps only the last
+redirect, while zsh reads them all in turn, after the pipe (`echo '...' | cat <<< text </dev/null`). The guard does not
+know which shell runs the command, so all of it counts. For the same reason an `exec <<<` at the end of a pipeline
+counts for the commands after it.
 `<&3` counts the input of every group around it, because the guard does not track which one opened descriptor 3.
 Not followed: input saved on another descriptor before stdin is replaced (`3<&0 </dev/null`) and then read back through
 a descriptor path (`</dev/fd/3`), `exec <&3`, a substitution, or a nested `bash -c` or `eval` script.

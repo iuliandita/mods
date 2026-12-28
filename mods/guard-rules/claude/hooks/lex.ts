@@ -9,7 +9,7 @@ import { liftAssigns } from './words'
 // marks a script's first command, which repeats the wrapper's `op`.
 // `script` is the path of wrapper scripts a command came from: `e` for `eval`, which runs in the same shell, else `s`.
 // `subs` is the longest such path whose wrapper is itself part of a substitution (`$(bash -c 'a; b')`).
-// `stdin` marks the last redirect of descriptor 0: from a heredoc or here-string (`text`), `/dev/null`, a literal file, a process
+// `stdin` marks the redirect of descriptor 0, the least certain one when there are several: from a heredoc or here-string (`text`), `/dev/null`, a literal file, a process
 // substitution or another descriptor (`copy`), or `other`, which may still be the stdin of the command around it
 // (`< /dev/stdin`, `< "$f"`). `process` marks a process substitution as input of any descriptor; its commands are
 // queued as `$(` before the command.
@@ -53,10 +53,12 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
   let outputs: string[] = []
   let stdin: Simple['stdin']
   let process = false
-  // Forgets the text that a later redirect of descriptor 0 replaces; undefined when there is none to forget.
-  let superseded: (() => void) | undefined
-  // A copy of a descriptor (`3<&0`) may keep the text reachable.
-  let copied = false
+  // `<&0` changes nothing alone, but zsh joins the inherited stdin with the command's other redirects.
+  let own = false
+  // zsh reads every redirect of descriptor 0 in turn, so a source that may be the inherited stdin stays marked.
+  const setStdin = (kind: NonNullable<Simple['stdin']>) => {
+    if (stdin !== 'copy' && (stdin !== 'other' || kind === 'copy')) stdin = kind
+  }
   let words: string[] = []
   let wdyn: boolean[] = []
   // `dyn`: the word so far has an expansion; `plain`: its unquoted characters; `quoted`: it has a quote or escape.
@@ -103,6 +105,7 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
   // Substitutions run before the command that contains them.
   const endCmd = () => {
     endWord()
+    if (stdin && own) stdin = 'copy'
     cmds.push(...nested.map((c) => ({ ...c, op: '$(' })))
     nested = []
     // Input without a command word belongs to the group that just closed: `( ... ) <<< text`.
@@ -123,8 +126,7 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
     outputs = []
     stdin = undefined
     process = false
-    superseded = undefined
-    copied = false
+    own = false
   }
   const sub = (inner: string) => {
     if (depth >= MAX_DEPTH) {
@@ -311,17 +313,8 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
     } else if (c === '<' && src.startsWith('<<<', i)) {
       const forStdin = !otherDescriptor() && redirectsStdin()
       i += 3
-      const from = i
-      const text = discardWord()
-      if (forStdin) {
-        stdin = 'text'
-        // A substitution in the new text still reads the old one.
-        if (!copied && !/[$`<>]/.test(src.slice(from, i))) superseded?.()
-        const owner = input
-        const at = input.length
-        superseded = () => { owner[at] = '' }
-      }
-      input.push(text)
+      if (forStdin) setStdin('text')
+      input.push(discardWord())
     } else if (c === '<' && src.startsWith('<<', i)) {
       const forStdin = !otherDescriptor() && redirectsStdin()
       i += 2
@@ -329,16 +322,8 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
       if (strip) i++
       while (isSpace(src[i] ?? '')) i++
       const word = readWord(src, i)
-      const doc: Heredoc = { delim: word.text, strip, quoted: /["'\\]/.test(src.slice(i, word.next)), owner: input }
-      pending.push(doc)
-      if (forStdin) {
-        stdin = 'text'
-        const before = superseded
-        superseded = () => {
-          before?.()
-          doc.owner = []
-        }
-      }
+      pending.push({ delim: word.text, strip, quoted: /["'\\]/.test(src.slice(i, word.next)), owner: input })
+      if (forStdin) setStdin('text')
       i = word.next
     } else if ((c === '<' || c === '>') && src[i + 1] === '(') {
       // Process substitution: the inner command runs, and the word is a path the shell makes up.
@@ -379,17 +364,15 @@ export function tokenize(src: string, depth = 0): { cmds: Simple[]; ok: boolean;
       }
       const raw = src.slice(start, i)
       const name = raw.replace(/\\\n/g, '').replace(/["'\\]/g, '')
-      // `<&0` (also `<&00` or `<&$'0'`) changes nothing, and `0>&3` is `<&3`.
-      if ((op === '<' || ((op === '<&' || (op === '>&' && zero)) && !/^(?:\$(?=['"]))?['"\\]*0['"\\0]*$/.test(raw.replace(/\\\n/g, '')))) && forStdin) {
-        if (src.startsWith('<(', start)) stdin = 'process'
-        else if (op.endsWith('&')) stdin = 'copy'
-        else if (/[$`*?[{]/.test(raw) || (/^\/+(?:dev|proc)\/|(?:^|\/)(?:stdin|fd\/\d+)$/.test(name) && name !== '/dev/null')) stdin = 'other'
-        else {
-          stdin = name === '/dev/null' ? 'null' : 'file'
-          if (!copied) superseded?.()
-        }
+      // `<>` opens stdin too, and `0>&3` is `<&3`.
+      if ((op === '<' || op === '<>' || op === '<&' || (op === '>&' && zero)) && forStdin) {
+        // `<&0` may be spelled `<&00` or `<&$'0'`.
+        if (op.endsWith('&') && /^(?:\$(?=['"]))?['"\\]*0['"\\0]*$/.test(raw.replace(/\\\n/g, ''))) own = true
+        else if (src.startsWith('<(', start)) setStdin('process')
+        else if (op.endsWith('&')) setStdin('copy')
+        else if (/[$`*?[{]/.test(raw) || (/^\/+(?:dev|proc)\/|(?:^|\/)(?:stdin|fd\/\d+)$/.test(name) && name !== '/dev/null')) setStdin('other')
+        else setStdin(name === '/dev/null' ? 'null' : 'file')
       }
-      if (op.endsWith('&') && !(op.includes('>') && /^[12-]$/.test(target))) copied = true
       // `>&2` and `2>&1` duplicate a descriptor rather than open a file.
       if (op.includes('>') && !(op.endsWith('&') && /^(?:\d+|-)$/.test(target))) outputs.push(target)
     } else if (SEPARATORS.has(c)) {
