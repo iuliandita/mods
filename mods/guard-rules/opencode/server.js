@@ -2239,6 +2239,7 @@ function pipedWords(w, s) {
       const grouped = inner.some((c) => CLOSERS.has(c.argv[0] ?? "") || c.op.includes(")"));
       words.push(...inner.flatMap((c) => grouped ? literalWords(c) : outputWords(c)));
       idx -= inner.length;
+      words.push(...scriptArguments(w.queue[idx]));
       op = w.queue[idx].op;
       continue;
     }
@@ -2299,6 +2300,13 @@ function scriptEntries(w, idx, reader) {
   while (from > 0 && (w.queue[from - 1].script ?? "").startsWith(outer + first))
     from--;
   return w.queue.slice(from, idx + 1);
+}
+function scriptArguments(wrapper) {
+  const { argv } = unwrap(wrapper);
+  if (!SHELLS.has(basename(argv[0] ?? "")))
+    return [];
+  const { at } = shellScript(argv);
+  return at === undefined ? [] : argv.slice(at + 1);
 }
 function groupWords(cmd) {
   const end = cmd.argv.findIndex((a, i, all) => !GROUP_WORDS.has(a) && !(a === "-p" && all[i - 1] === "time" || a === "--" && /^(?:time|-p)$/.test(all[i - 1] ?? "")));

@@ -455,6 +455,7 @@ function pipedWords(w: Walk, s: Pick<Step, 'cmd' | 'idx'>): string[] {
       const grouped = inner.some((c) => CLOSERS.has(c.argv[0] ?? '') || c.op.includes(')'))
       words.push(...inner.flatMap((c) => grouped ? literalWords(c) : outputWords(c)))
       idx -= inner.length
+      words.push(...scriptArguments(w.queue[idx]!))
       op = w.queue[idx]!.op
       continue
     }
@@ -510,6 +511,14 @@ function scriptEntries(w: Walk, idx: number, reader: Simple): Simple[] {
   let from = idx
   while (from > 0 && (w.queue[from - 1]!.script ?? '').startsWith(outer + first)) from--
   return w.queue.slice(from, idx + 1)
+}
+
+// The positional arguments `bash -c script name args` gives its script, which can print them.
+function scriptArguments(wrapper: Simple): string[] {
+  const { argv } = unwrap(wrapper)
+  if (!SHELLS.has(basename(argv[0] ?? ''))) return []
+  const { at } = shellScript(argv)
+  return at === undefined ? [] : argv.slice(at + 1)
 }
 
 // The group words a command starts with: `do { ssh host` gives `{`, and `} } <<< text` gives both braces.
