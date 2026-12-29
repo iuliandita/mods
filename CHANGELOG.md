@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### CI and tooling
+
+- The Codex and OpenCode bundles are built with Bun 1.5.0. `guard-rules` 2.0.2 has the rebuilt files and no change in behavior.
+
 ## [2.0.2] - 2026-12-28
 
 `statusline` 1.0.3 in its Claude Code and OpenCode manifests. The other plugins are unchanged.

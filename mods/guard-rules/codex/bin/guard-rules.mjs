@@ -3,8 +3,8 @@
 import { resolve } from "node:path";
 
 // mods/guard-rules/claude/hooks/flow.ts
-var REAL = Symbol("real");
-var UNKNOWN = Symbol("unknown");
+var REAL = /* @__PURE__ */ Symbol("real");
+var UNKNOWN = /* @__PURE__ */ Symbol("unknown");
 var MAX_POSSIBLE = 8;
 function createTracker(keyOf, initial = () => [REAL]) {
   const now = new Map;
@@ -291,7 +291,7 @@ function parseGit(s, argv, dyn0, dir0, home, flow, mark) {
   let dir = dir0;
   let unresolvedDir = false;
   let dynRefspec = false;
-  let ok = !GIT_OPAQUE_ENV.some((k) => (k in s.assigns)) && !s.unset?.includes("GIT_COMMON_DIR");
+  let ok = !GIT_OPAQUE_ENV.some((k) => k in s.assigns) && !s.unset?.includes("GIT_COMMON_DIR");
   const overrides = {};
   const config = [];
   let i = 1;
@@ -3260,7 +3260,7 @@ async function currentBranch(env, dir) {
   return { name: head.out.replace(/^refs\/heads\//, ""), born: commit.ok };
 }
 function createFollower(env) {
-  const repos = createTracker((f) => ("detached" in f) ? "\x00detached" : `${f.cur}\x00${f.prev ?? "\x00"}`);
+  const repos = createTracker((f) => "detached" in f ? "\x00detached" : `${f.cur}\x00${f.prev ?? "\x00"}`);
   const roots = new Map;
   const added = [];
   const addedTree = (dir) => {
@@ -3287,7 +3287,7 @@ function createFollower(env) {
     let real;
     if (before.includes(REAL))
       real = (await currentOf(dir)).name ?? undefined;
-    return before.map((f) => ({ cur: name, prev: f === REAL ? real : f !== UNKNOWN && ("cur" in f) ? f.cur : undefined }));
+    return before.map((f) => ({ cur: name, prev: f === REAL ? real : f !== UNKNOWN && "cur" in f ? f.cur : undefined }));
   };
   const after = async (call, before) => {
     const { dir } = call;
@@ -3328,7 +3328,7 @@ function createFollower(env) {
     if (target === "prev") {
       if (call.flow.loop)
         return [UNKNOWN];
-      return before.map((f) => f !== REAL && f !== UNKNOWN && ("cur" in f) && f.prev !== undefined ? { cur: f.prev, prev: f.cur } : UNKNOWN);
+      return before.map((f) => f !== REAL && f !== UNKNOWN && "cur" in f && f.prev !== undefined ? { cur: f.prev, prev: f.cur } : UNKNOWN);
     }
     if (target.sure)
       return to(dir, before, target.name);
