@@ -247,3 +247,35 @@ def test_scrub_forwards_sigterm_to_the_command(tmp_path):
     proc.send_signal(signal.SIGTERM)
     assert proc.wait(timeout=10) == 7
     assert marker.read_text() == "got\n"
+
+
+# The wrapper sends itself the signal while the command starts, before Popen returns.
+SIGNAL_DURING_START = """
+import os, signal, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import secret_box_entry
+signal.signal(int(sys.argv[2]), signal.SIG_DFL)  # a background job starts with SIGINT ignored
+real = subprocess.Popen
+def popen(*args, **kwargs):
+    proc = real(*args, **kwargs)
+    os.kill(os.getpid(), int(sys.argv[2]))
+    return proc
+subprocess.Popen = popen
+sys.exit(secret_box_entry.main(["exec", "--", "sleep 20"]))
+"""
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT, signal.SIGHUP])
+def test_a_signal_during_the_start_reaches_the_command(tmp_path, sig):
+    env = dict(os.environ, SECRET_BOX_TEST_STORE=str(tmp_path / "s.json"))
+    argv = [sys.executable, "-c", SIGNAL_DURING_START, str(ENTRY.parent), str(int(sig))]
+    res = subprocess.run(argv, env=env, capture_output=True, timeout=10)
+    assert res.returncode == 128 + sig, res.stderr
+
+
+def test_an_ignored_signal_stays_ignored_for_the_command(tmp_path):
+    env = dict(os.environ, SECRET_BOX_TEST_STORE=str(tmp_path / "s.json"))
+    # $PPID is secret-box, which must not end either
+    argv = [sys.executable, str(ENTRY), "exec", "--", "kill -HUP $PPID; kill -HUP $$; sleep 0.2; echo alive"]
+    res = subprocess.run(["sh", "-c", "trap '' HUP; exec \"$@\"", "sh", *argv], env=env, capture_output=True, timeout=10)
+    assert (res.returncode, res.stdout) == (0, b"alive\n")

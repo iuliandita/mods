@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `secret-box exec` passes on a signal that arrives while the command starts. Before, it ended itself and left the command running (#263).
+
 ### CI and tooling
 
 - The Codex and OpenCode bundles are built with Bun 1.5.0. `guard-rules` 2.0.2 has the rebuilt files and no change in behavior.
