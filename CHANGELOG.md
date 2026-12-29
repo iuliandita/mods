@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `secret-box exec` passes on a signal that arrives while the command starts. Before, it ended itself and left the command running (#263).
+
 ## [2.0.2] - 2026-12-28
 
 `statusline` 1.0.3 in its Claude Code and OpenCode manifests. The other plugins are unchanged.
