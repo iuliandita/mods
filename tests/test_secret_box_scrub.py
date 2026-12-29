@@ -275,6 +275,7 @@ def test_a_signal_during_the_start_reaches_the_command(tmp_path, sig):
 
 def test_an_ignored_signal_stays_ignored_for_the_command(tmp_path):
     env = dict(os.environ, SECRET_BOX_TEST_STORE=str(tmp_path / "s.json"))
-    argv = [sys.executable, str(ENTRY), "exec", "--", "kill -HUP $$; echo alive"]
+    # $PPID is secret-box, which must not end either
+    argv = [sys.executable, str(ENTRY), "exec", "--", "kill -HUP $PPID; kill -HUP $$; sleep 0.2; echo alive"]
     res = subprocess.run(["sh", "-c", "trap '' HUP; exec \"$@\"", "sh", *argv], env=env, capture_output=True, timeout=10)
     assert (res.returncode, res.stdout) == (0, b"alive\n")
