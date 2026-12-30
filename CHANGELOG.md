@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-30
+
+`guard-rules` 2.0.2 and `secret-box` 1.0.2 in their Claude Code, Codex, and OpenCode manifests. The other plugins are unchanged.
+
+Codex users: both plugins changed, so trust their hooks again in `/hooks` after the update. `scripts/mods doctor` reports hooks that are still untrusted.
+
 ### Added
 
 - The `guard-rules` Claude Code plugin ships its own README, license and icon, which the Claude plugin directory asks for (#274).
@@ -398,7 +404,8 @@ First collection prerelease. Individual plugin versions remain independent of th
   timer afterwards; `delegation-board` resets on `/clear` and prints a text table when its pane
   is not placed (Claude Desktop).
 
-[Unreleased]: https://github.com/iuliandita/mods/compare/v2.0.2...develop
+[Unreleased]: https://github.com/iuliandita/mods/compare/v2.1.0...develop
+[2.1.0]: https://github.com/iuliandita/mods/compare/v2.0.2...v2.1.0
 [2.0.2]: https://github.com/iuliandita/mods/compare/v2.0.1...v2.0.2
 [2.0.1]: https://github.com/iuliandita/mods/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/iuliandita/mods/compare/v1.1.4...v2.0.0
