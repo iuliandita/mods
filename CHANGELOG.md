@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- The `guard-rules` Claude Code plugin ships its own README, license and icon, which the Claude plugin directory asks for (#274).
+
 ### Fixed
 
 - `secret-box exec` passes on a signal that arrives while the command starts. Before, it ended itself and left the command running (#263).
