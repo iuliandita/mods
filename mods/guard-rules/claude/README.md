@@ -22,6 +22,7 @@ claude plugin install guard-rules@iuliandita-mods
 | Attribution | AI co-author trailers, "Generated with" lines and session links in commits, pull requests, issues and releases |
 | Identity | Commits with the wrong email for the folder. Off until you set it up |
 | Self-kill | `pkill -f` patterns that match the shell running the command |
+| Lost work | `git reset --hard`, `git clean -f`, `git checkout .` and similar, only when they would discard uncommitted or untracked files |
 
 Each rule can be `on`, `dry` (warn only) or `off`. Set them, the protected names and the branches in the
 plugin's config menu.

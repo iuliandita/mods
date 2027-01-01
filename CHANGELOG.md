@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [2.2.0] - 2027-01-02
+
+`guard-rules` 2.1.0 in its Claude Code, Codex, and OpenCode manifests. The other plugins are unchanged.
+
+Codex users: trust the `guard-rules` hooks again in `/hooks` after the update.
+
+### Added
+
+- `guard-rules` blocks git commands that would discard uncommitted changes or untracked files: `git reset --hard`, `git clean -f`, `git checkout .`, `git restore .`, and forced checkouts and switches. It asks git first, so a clean tree passes. `modeLostWork` sets it to `on` (the default), `dry` or `off` (#278).
+
 ## [2.1.0] - 2026-12-30
 
 `guard-rules` 2.0.2 and `secret-box` 1.0.2 in their Claude Code, Codex, and OpenCode manifests. The other plugins are unchanged.
@@ -404,7 +414,8 @@ First collection prerelease. Individual plugin versions remain independent of th
   timer afterwards; `delegation-board` resets on `/clear` and prints a text table when its pane
   is not placed (Claude Desktop).
 
-[Unreleased]: https://github.com/iuliandita/mods/compare/v2.1.0...develop
+[Unreleased]: https://github.com/iuliandita/mods/compare/v2.2.0...develop
+[2.2.0]: https://github.com/iuliandita/mods/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/iuliandita/mods/compare/v2.0.2...v2.1.0
 [2.0.2]: https://github.com/iuliandita/mods/compare/v2.0.1...v2.0.2
 [2.0.1]: https://github.com/iuliandita/mods/compare/v2.0.0...v2.0.1

@@ -1,6 +1,6 @@
 # guard-rules
 
-Stops five kinds of mistakes in Bash commands before they run, and tells the model why so it can
+Stops six kinds of mistakes in Bash commands before they run, and tells the model why so it can
 fix the command and retry.
 
 - **attribution**: no `Co-Authored-By:` or `Claude-Session:` trailers, "Generated with ... Claude"
@@ -42,6 +42,11 @@ fix the command and retry.
   `bash -c` scripts and `sudo`, `env` and `rtk` (a command-prefix wrapper) prefixes are looked through. A pattern outside a simple
   subset (more than one quantifier, a quantified group, a back-reference, `\d`-style escapes, or over 200
   characters) is not run as a regex and is denied as too complex, so a crafted pattern cannot stall the guard.
+- **lost-work**: no git command that throws away work git never stored: `git reset --hard`, `git clean -f`,
+  `git checkout` or `git restore` of everything (`.`, `:/`, `*`), and a forced `git checkout` or `git switch`. The
+  guard asks git first, so a clean tree passes without a word, and the message names the files at stake. A named
+  file or directory passes, as does work that the same command stashes or commits first. Ignored files do not
+  count. What it does not see is in [docs/limits.md](docs/limits.md#other-limits).
 
 A command the guard cannot read runs with a one-line warning by default; see
 [what passes with a warning](#what-passes-with-a-warning).
@@ -112,6 +117,7 @@ settings, never in a repository.
 | `modeIdentity` | `on` | same; does nothing until `identityRules` is set |
 | `modeContext` | `on` | same; covers `kubectl`, `helm`, `terraform` and `tofu` |
 | `modeSelfKill` | `on` | same; covers `pkill -f` patterns that match the shell running the command, and killing the pids of such a `pgrep -f` |
+| `modeLostWork` | `on` | same; covers git commands that would discard uncommitted changes or untracked files |
 | `modeUnparsed` | `dry` | `dry` lets a command the guard cannot read run with a warning, `on` blocks it (with the inherited modes), `off` disables only parser findings; `ask` requests permission for enforced parser findings on Claude Code, and denies them in a call another plugin makes. Codex and OpenCode treat `ask` as `on` |
 
 Invalid options deny git and GitHub writes until fixed, so a typo cannot silently turn a rule off.
@@ -208,6 +214,7 @@ Identity does nothing until `identityRules` is set. Change options in your user 
 | `identityRules` | JSON array, or empty | Sets path/email pairs; empty disables identity checks |
 | `modeContext` | `on`, `dry`, `off` | Controls mutations on protected or unknown infra environments |
 | `modeSelfKill` | `on`, `dry`, `off` | Controls `pkill -f` patterns that match the shell running the command, and killing the pids of such a `pgrep -f` |
+| `modeLostWork` | `on`, `dry`, `off` | Controls git commands that would discard uncommitted changes or untracked files |
 | `modeUnparsed` | `dry`, `on`, `off`, `ask` | Caps unparsed findings; `ask` uses Claude Code permission approval and falls back to `on` on other hosts |
 | `protectedContexts`, `relaxedContexts` | Comma-separated names or globs | Changes environment matching; protected matches win |
 | `/guard-context <name> protected\|relaxed` | One classification | Records a machine-local classification that overrides patterns |
@@ -218,7 +225,7 @@ for infra. `dry`, the default, reports findings that would deny; `off` suppresse
 commands run that the guard cannot inspect. Parsed rule checks still apply. A git write after an
 unresolved directory change, including `git -C "$X"`, uses the active git-side modes even with `modeUnparsed=off`.
 `modeUnparsed=ask` keeps inherited modes and turns only enforced parser findings into a classic
-`PreToolUse` permission request on Claude Code. Attribution, protected-branch, identity, context,
+`PreToolUse` permission request on Claude Code. Attribution, protected-branch, identity, context, lost-work,
 lookup and configuration findings still deny when enforced. Other permission gates can still deny;
 an allow from another gate does not remove this request. A failed permission check denies.
 

@@ -1,6 +1,7 @@
 import { COMMIT_SUBS, createFollower, protectedBranchViolations, PUSH_SUBS } from './branch'
 import { contextViolations, followSwitch, isMutating, newContextState, stepContext, type Classes } from './context'
 import { annotates, identityViolations } from './identity'
+import { lostWorkViolations, trackSaved, type Saved } from './lostwork'
 import { selfKillViolations } from './selfkill'
 import { extractCalls, resolvePath, tokenize, type Call, type GhCall, type GitCall, type Parsed } from './shell'
 import { taintConfig, type ConfigTaint } from './state'
@@ -8,7 +9,7 @@ import { SHELL_NAMES, toolWords } from './words'
 
 export type Mode = 'off' | 'dry' | 'on'
 export type UnparsedMode = Mode | 'ask'
-export type RuleId = 'attribution' | 'protected-branch' | 'identity' | 'context' | 'unparsed' | 'config' | 'lookup' | 'selfkill'
+export type RuleId = 'attribution' | 'protected-branch' | 'identity' | 'context' | 'unparsed' | 'config' | 'lookup' | 'selfkill' | 'lost-work'
 // `why` names the construct an unparsed finding could not follow, for the one-line warning.
 export type Violation = { rule: RuleId; mode: Mode; message: string; why?: string }
 export type IdentityRule = { prefix: string; email: string }
@@ -19,6 +20,7 @@ export type Config = {
   identity: Mode
   context: Mode
   selfKill: Mode
+  lostWork: Mode
   unparsed: UnparsedMode
   protectedBranches: string[]
   unprotectedRepos: string[]
@@ -127,6 +129,7 @@ export function parseConfig(options: Readonly<Record<string, unknown>>): Config 
     identity: parseMode(options.modeIdentity, 'modeIdentity', errors),
     context: parseMode(options.modeContext, 'modeContext', errors),
     selfKill: parseMode(options.modeSelfKill, 'modeSelfKill', errors),
+    lostWork: parseMode(options.modeLostWork, 'modeLostWork', errors),
     unparsed: String(options.modeUnparsed ?? '').trim().toLowerCase() === 'ask' ? 'ask' : parseMode(options.modeUnparsed, 'modeUnparsed', errors, 'dry'),
     protectedBranches: branches,
     unprotectedRepos: parseList(options.unprotectedRepos, ''),
@@ -267,6 +270,7 @@ export async function evaluate(command: string, cfg: Config, rawEnv: Env): Promi
   let created = false
   let taint: ConfigTaint = { config: false, upstream: false }
   const switched = newContextState()
+  const saved: Saved = new Map()
   for (const call of parsed.calls) {
     if (call.kind === 'infra') {
       stepContext(switched, call.flow.chain)
@@ -285,6 +289,9 @@ export async function evaluate(command: string, cfg: Config, rawEnv: Env): Promi
     follow.step(call.flow.chain)
     if (cfg.protectedBranch !== 'off') all.push(...(await protectedBranchViolations(call, cfg, env, follow, taint)))
     if (cfg.identity !== 'off') all.push(...(await identityViolations(call, cfg, env, created, taint.config)))
+    // Not through `env`: a failed lookup has its own message here.
+    all.push(...(await lostWorkViolations(call, parsed.calls, cfg.lostWork, rawEnv, saved)))
+    trackSaved(saved, call)
     if (cfg.protectedBranch !== 'off') await follow.track(call)
     taint = taintConfig(taint, call)
     if (call.sub === 'init' || call.sub === 'clone') created = true

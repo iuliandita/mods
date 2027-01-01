@@ -3718,6 +3718,150 @@ function probeEnv(assigns) {
   return out;
 }
 
+// mods/guard-rules/claude/hooks/lostwork.ts
+var EVERYTHING = new Set([".", "./", "*", ":/", ":/.", ":/*", ":", ":(top)", ":(top)."]);
+var CLEAN_VALUE = new Set(["-e", "--exclude"]);
+var RESTORE_VALUE = new Set(["-s", "--source", "--conflict", "--pathspec-from-file", "-U", "--unified", "--inter-hunk-context"]);
+var before = (args) => args.includes("--") ? args.slice(0, args.indexOf("--")) : args;
+var after = (args) => args.includes("--") ? args.slice(args.indexOf("--") + 1) : [];
+var short = (opts, letter) => opts.some((a) => /^-[A-Za-z]+$/.test(a) && a.includes(letter));
+var broad = (paths) => paths.filter((p) => EVERYTHING.has(p));
+function cleans(call) {
+  const opts = [];
+  let force = call.overrides["clean.requireforce"] === "false";
+  const own = before(call.args);
+  for (let i = 0;i < own.length; i++) {
+    const a = own[i];
+    if (CLEAN_VALUE.has(a)) {
+      opts.push(a, own[++i] ?? "");
+      continue;
+    }
+    if (a === "--dry-run" || a === "--interactive" || a === "-X")
+      return null;
+    if (a === "--force")
+      force = true;
+    if (!/^-[A-Za-z]/.test(a)) {
+      if (a !== "--quiet")
+        opts.push(a);
+      continue;
+    }
+    const cut = a.indexOf("e");
+    const letters = cut === -1 ? a.slice(1) : a.slice(1, cut);
+    if (/[niX]/.test(letters))
+      return null;
+    if (letters.includes("f"))
+      force = true;
+    const kept = letters.replace(/[qx]/g, "");
+    if (kept)
+      opts.push(`-${kept}`);
+    if (cut !== -1)
+      opts.push("-e", a.slice(cut + 1) || (own[++i] ?? ""));
+  }
+  if (!force)
+    return null;
+  const paths = after(call.args);
+  return { what: "git clean", clean: [...opts, ...paths.length ? ["--", ...paths] : []] };
+}
+function lossOf(call) {
+  const { sub, args } = call;
+  const opts = before(args);
+  if (sub === "clean")
+    return cleans(call);
+  if (sub === "reset")
+    return opts.includes("--hard") ? { what: "git reset --hard", base: "HEAD", paths: [] } : null;
+  if (sub === "switch") {
+    return short(opts, "f") || opts.includes("--force") || opts.includes("--discard-changes") ? { what: "git switch --discard-changes", base: "HEAD", paths: [] } : null;
+  }
+  if (opts.includes("--patch") || short(opts, "p"))
+    return null;
+  if (sub === "checkout") {
+    if (opts.includes("--ours") || opts.includes("--theirs"))
+      return null;
+    const words = opts.filter((a) => !a.startsWith("-"));
+    const named = args.includes("--") ? after(args) : words;
+    const paths = broad(named);
+    if (paths.length)
+      return { what: `git checkout ${paths[0]}`, base: words.some((w) => !EVERYTHING.has(w)) ? "HEAD" : "index", paths };
+    const forced = opts.includes("--force") || short(opts, "f");
+    return forced && !args.includes("--") ? { what: "git checkout --force", base: "HEAD", paths: [] } : null;
+  }
+  if (sub !== "restore" || opts.includes("--ours") || opts.includes("--theirs"))
+    return null;
+  const staged = opts.includes("--staged") || short(opts, "S");
+  if (staged && !(opts.includes("--worktree") || short(opts, "W")))
+    return null;
+  const words = opts.filter((a, i) => !a.startsWith("-") && !RESTORE_VALUE.has(opts[i - 1] ?? ""));
+  const paths = broad([...words, ...after(args)]);
+  const source = opts.some((a) => a === "-s" || a === "--source" || a.startsWith("--source=") || /^-s./.test(a));
+  return paths.length ? { what: `git restore ${paths[0]}`, base: staged || source ? "HEAD" : "index", paths } : null;
+}
+function trackSaved(saved, call) {
+  const { sub, args } = call;
+  const state = saved.get(call.dir) ?? { added: false, tracked: false, untracked: false };
+  if (sub === "stash") {
+    const verb = args[0] === undefined || args[0].startsWith("-") ? "push" : args[0];
+    if (verb === "pop" || verb === "apply")
+      saved.delete(call.dir);
+    const opts = before(args);
+    if (verb !== "push" && verb !== "save" || after(args).length || opts.some((a) => ["-p", "--patch", "-S", "--staged"].includes(a)))
+      return;
+    const all = ["--include-untracked", "--all"].some((o) => opts.includes(o)) || short(opts, "u") || short(opts, "a");
+    saved.set(call.dir, { ...state, tracked: true, untracked: state.untracked || all });
+  } else if (sub === "add" && args.some((a) => a === "-A" || a === "--all" || EVERYTHING.has(a))) {
+    saved.set(call.dir, { ...state, added: true });
+  } else if (sub === "commit") {
+    saved.set(call.dir, { ...state, tracked: true, untracked: state.untracked || state.added });
+  }
+}
+var SHOWN = 3;
+async function lost(loss, call, env) {
+  const args = "clean" in loss ? ["clean", "-n", ...loss.clean] : ["diff", "--name-only", "--ignore-submodules=all", ...loss.base === "HEAD" ? ["HEAD"] : [], ...loss.paths.length ? ["--", ...loss.paths] : []];
+  const r = await env.run(env.cwd, ["git", "--no-optional-locks", "-C", call.dir, ...args]);
+  if (r.failed)
+    return null;
+  return r.ok ? r.out.split(`
+`).filter(Boolean) : [];
+}
+async function leftBehind(call, calls, env) {
+  if (call.dir !== env.cwd || !env.exists)
+    return false;
+  const others = calls.filter((c) => c.flow === call.flow && c.dir !== call.dir);
+  for (const c of others)
+    if (!await env.exists(c.dir))
+      return false;
+  return others.length > 0;
+}
+async function lostWorkViolations(call, calls, mode, env, saved) {
+  if (mode === "off" || call.opaque || call.unresolvedDir)
+    return [];
+  const loss = lossOf(call);
+  if (!loss)
+    return [];
+  const kept = saved.get(call.dir);
+  if ("clean" in loss ? kept?.untracked : kept?.tracked)
+    return [];
+  if (await leftBehind(call, calls, env))
+    return [];
+  const files = await lost(loss, call, env);
+  if (files === null) {
+    return [{
+      rule: "lost-work",
+      mode,
+      message: `lost-work: git could not be run in ${call.dir} to check what ${loss.what} would discard (it failed or timed out), so the command was blocked. Retry it.`
+    }];
+  }
+  if (!files.length)
+    return [];
+  const names = files.slice(0, SHOWN).map((f) => f.replace(/^Would remove /, "")).join(", ");
+  const more = files.length > SHOWN ? ` and ${files.length - SHOWN} more` : "";
+  const untracked = "clean" in loss;
+  return [{
+    rule: "lost-work",
+    mode,
+    message: `lost-work: ${loss.what} in ${call.dir} would discard ${untracked ? "untracked files" : "uncommitted changes"} that git cannot bring back (${names}${more}). ` + `They may be the user's. Commit them or run \`git stash push${untracked ? " --include-untracked" : ""}\` there first, then retry; in a merge or rebase, use its --abort instead.`
+  }];
+}
+
 // mods/guard-rules/claude/hooks/selfkill.ts
 var VALUE_SHORT = new Set(["g", "G", "P", "s", "t", "u", "U", "F", "d"]);
 var VALUE_LONG = new Set(["--pgroup", "--group", "--parent", "--session", "--terminal", "--euid", "--uid", "--pidfile", "--signal", "--ns", "--nslist", "--delimiter"]);
@@ -3933,6 +4077,7 @@ function parseConfig(options) {
     identity: parseMode(options.modeIdentity, "modeIdentity", errors),
     context: parseMode(options.modeContext, "modeContext", errors),
     selfKill: parseMode(options.modeSelfKill, "modeSelfKill", errors),
+    lostWork: parseMode(options.modeLostWork, "modeLostWork", errors),
     unparsed: String(options.modeUnparsed ?? "").trim().toLowerCase() === "ask" ? "ask" : parseMode(options.modeUnparsed, "modeUnparsed", errors, "dry"),
     protectedBranches: branches,
     unprotectedRepos: parseList(options.unprotectedRepos, ""),
@@ -4081,6 +4226,7 @@ async function evaluate(command, cfg, rawEnv) {
   let created = false;
   let taint = { config: false, upstream: false };
   const switched = newContextState();
+  const saved = new Map;
   for (const call of parsed.calls) {
     if (call.kind === "infra") {
       stepContext(switched, call.flow.chain);
@@ -4102,6 +4248,8 @@ async function evaluate(command, cfg, rawEnv) {
       all.push(...await protectedBranchViolations(call, cfg, env, follow, taint));
     if (cfg.identity !== "off")
       all.push(...await identityViolations(call, cfg, env, created, taint.config));
+    all.push(...await lostWorkViolations(call, parsed.calls, cfg.lostWork, rawEnv, saved));
+    trackSaved(saved, call);
     if (cfg.protectedBranch !== "off")
       await follow.track(call);
     taint = taintConfig(taint, call);
