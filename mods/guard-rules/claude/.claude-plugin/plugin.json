@@ -1,7 +1,7 @@
 {
   "name": "guard-rules",
-  "version": "2.0.2",
-  "description": "Blocks AI attribution in commits and PRs, direct commits to protected branches, commits under the wrong git identity, and mutating kubectl, helm and terraform calls on protected or unclassified environments, and pkill -f patterns that match the shell running the command.",
+  "version": "2.1.0",
+  "description": "Blocks AI attribution in commits and PRs, direct commits to protected branches, commits under the wrong git identity, mutating kubectl, helm and terraform calls on protected or unclassified environments, pkill -f patterns that match the shell running the command, and git commands that discard uncommitted work.",
   "author": { "name": "iuliandita" },
   "userConfig": {
     "protectedBranches": {
@@ -73,6 +73,13 @@
       "type": "string",
       "title": "Self-kill rule mode",
       "description": "off, dry (report only) or on. Covers pkill -f patterns that match the shell running the command, and killing the pids of such a pgrep -f.",
+      "options": ["off", "dry", "on"],
+      "default": "on"
+    },
+    "modeLostWork": {
+      "type": "string",
+      "title": "Lost-work rule mode",
+      "description": "off, dry (report only) or on. Covers git reset --hard, clean -f, checkout and restore of everything, and forced switches, when they would discard uncommitted changes or untracked files.",
       "options": ["off", "dry", "on"],
       "default": "on"
     }

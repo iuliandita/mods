@@ -235,6 +235,12 @@ separately, use a file-reading tool, or run the command yourself.
   (`pgrep -f X | head -1 | xargs kill`), `xargs` running a shell that kills, loops over the output
   (`for p in $(pgrep -f X)`, `| while read`), `pgrep -v`, `killall`, `pkill`/`pgrep` without `-f` (they match the
   process name only), and a pattern built from a variable.
+- Lost-work asks `git diff --name-only` or `git clean -n` before the command runs, so it does not see files the same
+  command writes first. Not covered: a named file or directory (`git checkout -- src`), `git rm -f`,
+  `git stash drop` and `clear`, `git worktree remove --force`, `git read-tree`, ignored files under `git clean -x`,
+  changes inside submodules, plain `rm`, and a repository the guard cannot locate (`cd "$X"`, `ssh`). Discarded
+  commits are not counted, since the reflog keeps them. After `cd X; git reset --hard` only X is checked when it
+  exists, even if the `cd` is conditional.
 - Push destinations: `refs/heads/` and `heads/` are stripped; any other `refs/` destination except `refs/tags/`
   counts as a wildcard. For `git push`, the first positional is always the repository, also with `--repo` (git
   itself reads `git push --repo=origin main` as a push to a remote named `main`). A long option the guard does not
