@@ -57,7 +57,7 @@ recorded runtime verification version.
 | --- | --- | --- | --- |
 | Blocks a call | `tool.call` hook returns `deny` | `PreToolUse` hook returns `permissionDecision: deny` | `execute.before` hook throws |
 | Checked tool | `Bash` | `Bash` (shell and unified exec) | `shell` (and `bash`) |
-| Rules | attribution, protected branch, identity, context, selfkill | the same | the same |
+| Rules | attribution, protected branch, identity, context, selfkill, lost-work | the same | the same |
 | Options | plugin options | `~/.config/iuliandita-mods/guard-rules.json` | the same file |
 | Classify an environment | `/guard-context` | `node .../guard-rules.mjs context` in your terminal | the same bundle |
 | Warnings (`dry`, and unparsed commands by default) | toast, plus a line under the command in the theme's warning color | `systemMessage`, plain text | written to the host log, plain text |

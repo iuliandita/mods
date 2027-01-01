@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+`guard-rules` 2.1.0 in its Claude Code, Codex, and OpenCode manifests. Codex users: trust its hooks again in `/hooks` after the update.
+
+### Added
+
+- `guard-rules` blocks git commands that would discard uncommitted changes or untracked files: `git reset --hard`, `git clean -f`, `git checkout .`, `git restore .`, and forced checkouts and switches. It asks git first, so a clean tree passes. `modeLostWork` sets it to `on` (the default), `dry` or `off` (#278).
+
 ## [2.1.0] - 2026-12-30
 
 `guard-rules` 2.0.2 and `secret-box` 1.0.2 in their Claude Code, Codex, and OpenCode manifests. The other plugins are unchanged.
