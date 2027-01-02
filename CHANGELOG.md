@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `guard-rules` no longer mistakes a branch listing's `--sort` value for a rename (#239).
+
 ## [2.2.0] - 2027-01-02
 
 `guard-rules` 2.1.0 in its Claude Code, Codex, and OpenCode manifests. The other plugins are unchanged.
