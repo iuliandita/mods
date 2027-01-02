@@ -244,9 +244,13 @@ function rebaseBranch(call: GitCall): string | typeof UNKNOWN | undefined {
 function renameTarget(call: GitCall): { from?: string; to: string } | typeof UNKNOWN | undefined {
   const dashAt = call.args.indexOf('--')
   const options = call.args.slice(0, dashAt === -1 ? undefined : dashAt)
-  if (!options.some((a) => a === '--move' || /^-[A-Za-z]*[mM]/.test(a))) return undefined
+  const sortValue = new Set<number>()
+  for (let i = 0; i < options.length; i++) {
+    if (options[i] === '--sort' && i + 1 < options.length) sortValue.add(++i)
+  }
+  if (!options.some((a, i) => !sortValue.has(i) && (a === '--move' || /^-[A-Za-z]*[mM]/.test(a)))) return undefined
   if (call.dynArgs?.some(Boolean)) return UNKNOWN
-  const names = call.args.filter((a, i) => (dashAt !== -1 && i > dashAt) || !a.startsWith('-'))
+  const names = call.args.filter((a, i) => !sortValue.has(i) && ((dashAt !== -1 && i > dashAt) || !a.startsWith('-')))
   if (names.length === 1) return { to: names[0]! }
   return names.length === 2 ? { from: names[0]!, to: names[1]! } : undefined
 }

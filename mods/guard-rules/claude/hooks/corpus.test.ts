@@ -1064,6 +1064,8 @@ export const ROWS: Row[] = [
   ['git branch -m other main && git commit -m x', 'A'],
   ['git branch -m topic && git commit -m x', 'A', { world: { branch: 'main' } }],
   ['git branch -m topic; git commit -m x', 'D:protected-branch', { world: { branch: 'main' } }],
+  ['git branch --sort -committerdate --list main && git commit -m x', 'A'],
+  ['git branch --sort committerdate -m main && git commit -m x', 'D:protected-branch'],
   // #224: a worktree of a protected branch added and entered.
   ['git worktree add ../m main && cd ../m && git commit -m x', 'D:protected-branch'],
   ['git worktree add ../m main && git -C ../m commit -m x', 'D:protected-branch'],
